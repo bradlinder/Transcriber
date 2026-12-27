@@ -127,26 +127,27 @@ class SherpaTranscriptionEngine private constructor(private val appContext: Cont
                 throw CancelledException()
             }
             val decodeStartedAt = SystemClock.elapsedRealtime()
-            val pcm = AudioDecoder.decodeToPcm16kMono(audio, cancellation)
-            val decodeMs = SystemClock.elapsedRealtime() - decodeStartedAt
-            if (cancellation.isCancelled) {
-                throw CancelledException()
+            return AudioDecoder.decodeToPcm16kMono(audio, cancellation, appContext.cacheDir).use { pcm ->
+                val decodeMs = SystemClock.elapsedRealtime() - decodeStartedAt
+                if (cancellation.isCancelled) {
+                    throw CancelledException()
+                }
+                if (pcm.sampleCount == 0) {
+                    throw DecodeException("No audio decoded")
+                }
+                val audioDurationMs = pcm.sampleCount.toLong() * 1000L / SAMPLE_RATE
+                onMetrics(TranscriptionMetrics(audioDurationMs = audioDurationMs, decodeMs = decodeMs))
+                transcribePcm(
+                    pcm = pcm,
+                    languageHint = languageHint,
+                    cancellation = cancellation,
+                    onProgress = onProgress,
+                    onPartial = onPartial,
+                    onMetrics = onMetrics,
+                    audioDurationMs = audioDurationMs,
+                    decodeMs = decodeMs
+                )
             }
-            if (pcm.sampleCount == 0) {
-                throw DecodeException("No audio decoded")
-            }
-            val audioDurationMs = pcm.sampleCount.toLong() * 1000L / SAMPLE_RATE
-            onMetrics(TranscriptionMetrics(audioDurationMs = audioDurationMs, decodeMs = decodeMs))
-            return transcribePcm(
-                pcm = pcm,
-                languageHint = languageHint,
-                cancellation = cancellation,
-                onProgress = onProgress,
-                onPartial = onPartial,
-                onMetrics = onMetrics,
-                audioDurationMs = audioDurationMs,
-                decodeMs = decodeMs
-            )
         } finally {
             try {
                 audio.close()

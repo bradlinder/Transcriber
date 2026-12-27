@@ -142,10 +142,11 @@ class GgmlTranscriptionEngine(private val appContext: Context) : TranscriptionEn
                 throw CancelledException()
             }
             val decodeStartedAt = SystemClock.elapsedRealtime()
-            val pcm = AudioDecoder.decodeToPcm16kMono(audio, cancellation)
-            val decodeMs = SystemClock.elapsedRealtime() - decodeStartedAt
-            onMetrics(TranscriptionMetrics(decodeMs = decodeMs))
-            return transcribeDecodedToSegments(pcm, languageHint, cancellation, onProgress, onPartial, onMetrics)
+            return AudioDecoder.decodeToPcm16kMono(audio, cancellation, appContext.cacheDir).use { pcm ->
+                val decodeMs = SystemClock.elapsedRealtime() - decodeStartedAt
+                onMetrics(TranscriptionMetrics(decodeMs = decodeMs))
+                transcribeDecodedToSegments(pcm, languageHint, cancellation, onProgress, onPartial, onMetrics)
+            }
         } finally {
             try {
                 audio.close()

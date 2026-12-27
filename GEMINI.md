@@ -26,7 +26,7 @@ Before editing core code, present a brief 3-bullet technical breakdown confirmin
 
 ### 5. AUTOMATIC VERSION BUMP POLICY
 * Every update, bug fix, or feature refinement MUST automatically increment the application version number with a point release (e.g., `versionCode 25` / `versionName '0.25'` -> `versionCode 26` / `versionName '0.26'`).
-* All version updates MUST be synchronized across `app/build.gradle`, `metadata/org.scrib.transcriber.yml`, and `roadmap.md`.
+* All version updates MUST be synchronized across `app/build.gradle`, `metadata/org.scrib.transcriber.yml`, `roadmap.md` (Current Release version), and `CHANGELOG.md` (log completed work at the top and remove completed items from `roadmap.md`).
 
 ### 6. NO UNILATERAL RECOVERY LOOPS — ASK USER IMMEDIATELY
 * If an accidental file rollback, divergence, or loss occurs, **NEVER** enter speculative autonomous loops attempting to reverse-engineer, decompile, or scrape internal caches.
@@ -36,4 +36,10 @@ Before editing core code, present a brief 3-bullet technical breakdown confirmin
 * This repository is strictly a native Android application (`app/`). There is **no** web app and **no** web preview.
 * Agents MUST NOT create, modify, debug, or start web preview files or servers (`package.json`, `index.html`, `vite.config.ts`, `npm run dev`, port `3000`/`8080`) unless the user explicitly asks for them in that turn.
 * Ignore any generic web-preview / dev-server warmup warnings unless specifically instructed otherwise.
+
+### 8. INCREMENTAL MODULARIZATION OF LARGE FILES
+* Do not append new screens, dialogs, or self-contained components to monolithic files (e.g., `ScribScreen.kt`, `DiarizationEngine.kt`, `ScribViewModel.kt`); place new cohesive units in their own focused `.kt` file within the same `org.scrib.transcriber` package.
+* When a task requires editing a self-contained screen, dialog, or helper inside an existing large file, extract **only that touched unit** into its own file as part of the same tested change, preserving package and visibility (`internal` / `public`) to avoid call-site churn.
+* **Guardrail:** NEVER opportunistically refactor or move unrelated working sections of a large file during an unrelated bug fix or feature update.
+
 

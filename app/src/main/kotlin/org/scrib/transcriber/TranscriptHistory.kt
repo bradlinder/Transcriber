@@ -5,6 +5,11 @@ import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.charset.StandardCharsets
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 object TranscriptHistory {
 
@@ -34,11 +39,7 @@ object TranscriptHistory {
         return entry
     }
 
-    fun load(context: Context): List<Entry> =
-        dir(context).listFiles()
-            ?.mapNotNull { file -> runCatching { read(file) }.getOrNull() }
-            ?.sortedByDescending { it.savedAtMs }
-            ?: emptyList()
+    fun load(context: Context): List<Entry> = loadFromDir(dir(context))
 
     fun delete(context: Context, id: String) {
         try {
@@ -86,31 +87,80 @@ object TranscriptHistory {
         }
     }
 
-    private fun write(context: Context, entry: Entry) {
+    internal fun listHistoryFiles(directory: File): List<File> =
+        directory.listFiles { file -> file.isFile && file.name.endsWith(".json") }
+            ?.toList()
+            ?: emptyList()
+
+    internal fun loadFromDir(directory: File): List<Entry> =
+        listHistoryFiles(directory)
+            .mapNotNull { file -> runCatching { read(file) }.getOrNull() }
+            .sortedByDescending { it.savedAtMs }
+
+    internal fun writeEntryToDir(directory: File, entry: Entry) {
+        val segments = JSONArray()
+        entry.segments.forEach {
+            segments.put(
+                JSONObject()
+                    .put(START, it.startMs)
+                    .put(END, it.endMs)
+                    .put(TEXT, it.text)
+                    .put(PARAGRAPH, it.startsParagraph)
+                    .put(SPEAKER, it.speaker)
+            )
+        }
+        val json = JSONObject()
+            .put(ID, entry.id)
+            .put(SAVED_AT, entry.savedAtMs)
+            .put(NAME, entry.fileName)
+            .put(MODEL, entry.modelName.orEmpty())
+            .put(TEXT, entry.text)
+            .put(SEGMENTS, segments)
+        if (entry.colorizeSpeakerLabels != null) {
+            json.put(COLORIZE_SPEAKERS, entry.colorizeSpeakerLabels)
+        }
+        writeFileAtomically(fileInDir(directory, entry.id), json.toString())
+    }
+
+    internal fun writeFileAtomically(target: File, content: String) {
+        val parent = target.parentFile
+        if (parent != null && !parent.exists()) {
+            parent.mkdirs()
+        }
+        val temp = File(parent, "${target.name}.${System.nanoTime()}.tmp")
         try {
-            val segments = JSONArray()
-            entry.segments.forEach {
-                segments.put(
-                    JSONObject()
-                        .put(START, it.startMs)
-                        .put(END, it.endMs)
-                        .put(TEXT, it.text)
-                        .put(PARAGRAPH, it.startsParagraph)
-                        .put(SPEAKER, it.speaker)
+            FileOutputStream(temp).use { fos ->
+                fos.write(content.toByteArray(StandardCharsets.UTF_8))
+                fos.flush()
+                try {
+                    fos.fd.sync()
+                } catch (_: Throwable) {
+                    // Best-effort fsync for filesystems that do not support sync
+                }
+            }
+            try {
+                Files.move(
+                    temp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(
+                    temp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING
                 )
             }
-            val json = JSONObject()
-                .put(ID, entry.id)
-                .put(SAVED_AT, entry.savedAtMs)
-                .put(NAME, entry.fileName)
-                .put(MODEL, entry.modelName.orEmpty())
-                .put(TEXT, entry.text)
-                .put(SEGMENTS, segments)
-            if (entry.colorizeSpeakerLabels != null) {
-                json.put(COLORIZE_SPEAKERS, entry.colorizeSpeakerLabels)
-            }
-            dir(context).mkdirs()
-            file(context, entry.id).writeText(json.toString())
+        } catch (t: Throwable) {
+            temp.delete()
+            throw t
+        }
+    }
+
+    private fun write(context: Context, entry: Entry) {
+        try {
+            writeEntryToDir(dir(context), entry)
         } catch (e: Throwable) {
             Log.w(LOG_TAG, "Couldn't keep the transcript", e)
         }
@@ -149,7 +199,13 @@ object TranscriptHistory {
 
     private fun dir(context: Context) = File(context.filesDir, DIR)
 
-    private fun file(context: Context, id: String) = File(dir(context), "$id.json")
+    private fun file(context: Context, id: String) = fileInDir(dir(context), id)
+
+    internal fun fileInDir(directory: File, id: String): File {
+        val safeId = id.replace(Regex("""[^A-Za-z0-9._-]"""), "_")
+            .ifBlank { "entry" }
+        return File(directory, "$safeId.json")
+    }
 
     private const val LOG_TAG = "TranscriptHistory"
     private const val DIR = "history"

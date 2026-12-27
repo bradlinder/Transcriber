@@ -42,7 +42,7 @@ object TranscriptStore {
                     .put(PEAK_PSS_MB, transcript.metrics.peakPssMb)
                     .put(FREE_RAM_MB, transcript.metrics.freeRamMb)
                 )
-            file(context).writeText(json.toString())
+            TranscriptHistory.writeFileAtomically(file(context), json.toString())
         } catch (e: Throwable) {
             Log.w(LOG_TAG, "Couldn't keep the transcript", e)
         }

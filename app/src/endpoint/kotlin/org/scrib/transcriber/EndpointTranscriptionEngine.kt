@@ -83,29 +83,34 @@ class EndpointTranscriptionEngine(
             if (cancellation.isCancelled) {
                 throw CancelledException()
             }
-            val pcm = try {
-                AudioDecoder.decodeToPcm16kMono(audio, cancellation)
+            val decoded = try {
+                AudioDecoder.decodeToPcm16kMono(audio, cancellation, appContext.cacheDir)
             } catch (e: CancelledException) {
                 throw e
             } catch (e: Throwable) {
                 throw DecodeException(e.message ?: "Cannot decode the audio")
             }
-            if (cancellation.isCancelled) {
-                throw CancelledException()
-            }
-            if (pcm.sampleCount == 0) {
-                throw DecodeException("No audio decoded")
-            }
+            val audioDurationMs: Long
+            val decodeMs: Long
+            val wav: ByteArray
+            decoded.use { pcm ->
+                if (cancellation.isCancelled) {
+                    throw CancelledException()
+                }
+                if (pcm.sampleCount == 0) {
+                    throw DecodeException("No audio decoded")
+                }
 
-            val audioDurationMs = pcm.sampleCount.toLong() * 1000L / SAMPLE_RATE
-            val decodeMs = SystemClock.elapsedRealtime() - startedAt
-            onMetrics(TranscriptionMetrics(audioDurationMs = audioDurationMs, decodeMs = decodeMs))
-            onProgress(0)
+                audioDurationMs = pcm.sampleCount.toLong() * 1000L / SAMPLE_RATE
+                decodeMs = SystemClock.elapsedRealtime() - startedAt
+                onMetrics(TranscriptionMetrics(audioDurationMs = audioDurationMs, decodeMs = decodeMs))
+                onProgress(0)
 
-            val wav = try {
-                WavWriter.encode(pcm.samples, pcm.sampleCount, SAMPLE_RATE)
-            } catch (e: IllegalArgumentException) {
-                throw DecodeException(e.message ?: "Recording is too long")
+                wav = try {
+                    WavWriter.encode(pcm.samples, pcm.sampleCount, SAMPLE_RATE)
+                } catch (e: IllegalArgumentException) {
+                    throw DecodeException(e.message ?: "Recording is too long")
+                }
             }
             if (cancellation.isCancelled) {
                 throw CancelledException()
