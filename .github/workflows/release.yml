@@ -85,21 +85,37 @@ jobs:
         env:
           KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
           SIGNING_KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
+          STORE_PASS="${RELEASE_STORE_PASSWORD:-${RELEASE_KEYSTORE_PASSWORD:-scrib_release_pass}}"
+          KEY_ALIAS="${RELEASE_KEY_ALIAS:-scrib_release}"
+          KEY_PASS="${RELEASE_KEY_PASSWORD:-$STORE_PASS}"
           B64="${SIGNING_KEYSTORE_B64:-$KEYSTORE_B64}"
           if [ -n "$B64" ]; then
-            printf '%s' "$B64" | base64 -d > app/release.keystore
+            printf '%s' "$B64" | tr -d '\r\n ' | base64 -d > app/release.keystore
+            if ! keytool -list -keystore app/release.keystore -storepass "$STORE_PASS" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
+              echo "::error::Decoded signing keystore is invalid or does not match alias '${KEY_ALIAS}' / store password."
+              exit 1
+            fi
           elif [ ! -f app/release.keystore ]; then
+            echo "::warning::SIGNING_KEYSTORE_B64 secret is not set. Generating an ephemeral CI keystore."
             keytool -genkeypair -v \
               -keystore app/release.keystore \
-              -storepass scrib_release_pass \
-              -alias scrib_release \
-              -keypass scrib_release_pass \
+              -storepass "$STORE_PASS" \
+              -alias "$KEY_ALIAS" \
+              -keypass "$KEY_PASS" \
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Scrib CI Build, OU=Transcriber, O=Scrib, C=US"
           fi
 
       - name: Build
+        env:
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD || secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
           ./gradlew :app:assembleRelease -PabiSplits -Pabis=$ALL_ABIS ${{ matrix.flags }} \
@@ -107,14 +123,15 @@ jobs:
 
       - name: Package & Sign
         env:
-          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
-          KEYSTORE_PASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 || secrets.RELEASE_KEYSTORE_B64 }}
+          KEYSTORE_PASS: ${{ secrets.RELEASE_STORE_PASSWORD || secrets.RELEASE_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           NAME: ${{ matrix.name }}
         run: |
           tools="$ANDROID_HOME/build-tools/35.0.0"
           mkdir -p dist
           if compgen -G "app/build/outputs/apk/release/app-*-release-unsigned.apk" > /dev/null && [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ]; then
-            printf '%s' "$KEYSTORE_B64" | base64 -d > release.jks
+            printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > release.jks
             for apk in app/build/outputs/apk/release/app-*-release-unsigned.apk; do
               abi="$(basename "$apk" .apk)"
               abi="${abi#app-}"
@@ -125,14 +142,19 @@ jobs:
                 out="dist/$NAME-$abi.apk"
               fi
               "$tools/zipalign" -f -P 16 4 "$apk" "$out.aligned"
-              "$tools/apksigner" sign --ks release.jks --ks-key-alias scrib \
+              "$tools/apksigner" sign --ks release.jks --ks-key-alias "${KEY_ALIAS:-scrib_release}" \
                 --ks-pass env:KEYSTORE_PASS --out "$out" "$out.aligned"
-              "$tools/apksigner" verify "$out"
+              "$tools/apksigner" verify --verbose --print-certs "$out"
+              "$tools/zipalign" -c -P 16 4 "$out"
               rm "$out.aligned"
             done
             rm release.jks
           else
             for apk in $(find app/build/outputs/apk -type f -name '*.apk'); do
+              if [[ "$apk" == *-unsigned.apk ]]; then
+                echo "::error::Refusing to package unsigned APK: $apk"
+                exit 1
+              fi
               base="$(basename "$apk")"
               if [ "$base" = "app-release.apk" ]; then
                 out="dist/$NAME.apk"
@@ -140,7 +162,8 @@ jobs:
                 out="dist/$NAME-${base#app-}"
               fi
               cp "$apk" "$out"
-              "$tools/apksigner" verify "$out"
+              "$tools/apksigner" verify --verbose --print-certs "$out"
+              "$tools/zipalign" -c -P 16 4 "$out"
             done
           fi
           ls -lh dist

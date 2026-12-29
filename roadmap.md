@@ -5,7 +5,7 @@ Transcriber is an offline-first, privacy-focused Android application designed fo
 
 ---
 
-## 2. Current Release (`v0.85`)
+## 2. Current Release (`v0.86`)
 - **Native C++ & ONNX Engines:** On-device ASR via `transcribe.cpp` / `whisper.cpp` / `ggml` (plus optional `sherpa-onnx` in `max` builds) and speaker diarization via WeSpeaker CAM++ ONNX.
 - **Readable Transcript Formatting:** Sentence-boundary paragraph breaking (configurable 20–200 word threshold), `[MM:SS]` / `[HH:MM:SS]` time markers, optional accessible speaker colorization, and OpenXML `.docx` export alongside `.txt`, `.srt`, `.vtt`, and `.lrc`.
 - **Completed Release History:** All completed milestones (Priorities 1–61, 65–66) have been archived in [`CHANGELOG.md`](CHANGELOG.md).
@@ -19,6 +19,27 @@ Use these tags when picking up upcoming roadmap items:
 - **`Antigravity Recommended`** — Best completed locally in Antigravity / Android Studio with access to a real phone/emulator, Android NDK / `transcribe.cpp`, `sherpa-onnx.aar`, or local `release.keystore` (e.g., hardware audio capture/playback, Android 15 foreground service lifecycles, Android Keystore APIs, or release signing).
 
 *(Note: Incremental modularization of large files such as `ScribScreen.kt` and `DiarizationEngine.kt` is handled continuously via `GEMINI.md` Rule 8 rather than as a standalone refactor. High-risk/low-benefit items such as release R8 shrinking are intentionally excluded.)*
+
+---
+
+## 3b. One-Time PC Setup: Sync Local Signing Key to GitHub Releases
+GitHub Actions builds (`build-apk.yml` / `release.yml`) fall back to a random ephemeral key unless your local `app/release.keystore` is saved as a repository secret—which causes Android to show **"App not installed"** when installing a GitHub APK over an existing local or prior CI install.
+
+Run one of the commands below in your local repo root on your PC to copy the Base64-encoded keystore to your clipboard, then paste it into **GitHub → Settings → Secrets and variables → Actions → New repository secret** named **`SIGNING_KEYSTORE_B64`**:
+
+- **Windows PowerShell:**
+  ```powershell
+  [Convert]::ToBase64String([IO.File]::ReadAllBytes("app\release.keystore")) | Set-Clipboard
+  ```
+- **macOS:**
+  ```bash
+  base64 -i app/release.keystore | tr -d '\n' | pbcopy
+  ```
+- **Linux / Git Bash:**
+  ```bash
+  base64 -w 0 app/release.keystore
+  ```
+*(If your local `app/release.keystore` uses non-default credentials instead of `scrib_release` / `scrib_release_pass`, also add optional GitHub secrets `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD`. Keep a safe local backup of `app/release.keystore`, since GitHub Secrets are write-only.)*
 
 ---
 

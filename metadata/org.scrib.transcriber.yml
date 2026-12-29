@@ -782,7 +782,16 @@ Builds:
       - yes
     ndk: '27.2.12479018'
 
+  - versionName: '0.86'
+    versionCode: 86
+    commit: v0.86
+    subdir: app
+    submodules: true
+    gradle:
+      - yes
+    ndk: '27.2.12479018'
+
 AutoUpdateMode: Version v%v
 UpdateCheckMode: Tags
-CurrentVersion: '0.85'
-CurrentVersionCode: 85
+CurrentVersion: '0.86'
+CurrentVersionCode: 86

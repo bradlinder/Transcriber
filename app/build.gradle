@@ -46,8 +46,8 @@ android {
         applicationId "org.scrib.transcriber${suffix}"
         minSdk 26
         targetSdk 35
-        versionCode 85
-        versionName '0.85'
+        versionCode 86
+        versionName '0.86'
 
         resValue 'string', 'app_name', appName
 
@@ -114,9 +114,9 @@ android {
     signingConfigs {
         release {
             storeFile file("release.keystore")
-            storePassword "scrib_release_pass"
-            keyAlias "scrib_release"
-            keyPassword "scrib_release_pass"
+            storePassword System.getenv("RELEASE_STORE_PASSWORD") ?: "scrib_release_pass"
+            keyAlias System.getenv("RELEASE_KEY_ALIAS") ?: "scrib_release"
+            keyPassword System.getenv("RELEASE_KEY_PASSWORD") ?: (System.getenv("RELEASE_STORE_PASSWORD") ?: "scrib_release_pass")
             v1SigningEnabled true
             v2SigningEnabled true
             enableV3Signing true

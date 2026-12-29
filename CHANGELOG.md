@@ -4,6 +4,11 @@ Completed releases and historical roadmap milestones moved from `roadmap.md` to 
 
 ---
 
+## v0.86 — GitHub Actions APK Signing Validation & 16 KB Page-Alignment Verification
+- **CI Signing & Alignment Hardening:** Updated `.github/workflows/build-apk.yml` and `.github/workflows/release.yml` to strip whitespace when decoding `SIGNING_KEYSTORE_B64`, validate the keystore with `keytool -list` before building, reject any `*-unsigned.apk`, run `apksigner verify --verbose --print-certs` and `zipalign -c -P 16 4` on every APK before publishing, and flag ephemeral CI keys clearly in GitHub Release notes.
+- **Flexible Keystore Credentials:** Updated `app/build.gradle` `signingConfigs.release` to read optional `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD` environment variables while preserving local `scrib_release` / `scrib_release_pass` defaults and F-Droid unsigned fallback.
+- **PC Sync Instructions:** Documented one-line Windows PowerShell, macOS, and Linux/Git Bash commands in `roadmap.md` to upload `app/release.keystore` to `SIGNING_KEYSTORE_B64`.
+
 ## v0.85 — Streaming RIFF WAV Decoder, Anti-Aliased Downsampling & Partial-Decode Warnings (Priorities 61, 65, 66)
 - **Standards-Compliant Streaming WAV Decoder (Priority 65):** Replaced the fixed 44-byte header + full-file `readBytes()` loader in `WavDecoder.kt` with streaming RIFF chunk parsing (`bext`, `JUNK`, `LIST`, `fact`, `iXML`, and odd-length chunk pad bytes), supporting 8/16/24/32-bit PCM, IEEE float, and `WAVE_FORMAT_EXTENSIBLE` (`0xFFFE`) multi-channel streams resampled to 16 kHz mono via `AudioDecoder.ChunkConverter`.
 - **Anti-Aliased Downsampling (Priority 66):** Added a linear-phase Blackman-windowed sinc low-pass FIR anti-aliasing filter (`0.45 * targetRate / srcRate` cutoff, unity DC gain) inside `AudioDecoder.ChunkConverter` when downsampling from `>16 kHz`, with exact `0.0 ms` group-delay compensation and zero sample-count/timestamp drift (bypassed at `<= 16 kHz`).

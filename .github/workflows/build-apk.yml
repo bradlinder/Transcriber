@@ -143,21 +143,38 @@ jobs:
         run: bash scripts/download-sherpa-onnx.sh
 
       - name: Prepare APK signing keystore
+        id: signing
         env:
           SIGNING_KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
           RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
+          STORE_PASS="${RELEASE_STORE_PASSWORD:-${RELEASE_KEYSTORE_PASSWORD:-scrib_release_pass}}"
+          KEY_ALIAS="${RELEASE_KEY_ALIAS:-scrib_release}"
+          KEY_PASS="${RELEASE_KEY_PASSWORD:-$STORE_PASS}"
           KEYSTORE_B64="${SIGNING_KEYSTORE_B64:-$RELEASE_KEYSTORE_B64}"
           if [ -n "$KEYSTORE_B64" ]; then
-            printf '%s' "$KEYSTORE_B64" | base64 -d > app/release.keystore
+            printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > app/release.keystore
+            if ! keytool -list -keystore app/release.keystore -storepass "$STORE_PASS" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
+              echo "::error::Decoded signing keystore is invalid or does not match alias '${KEY_ALIAS}' / store password. Check SIGNING_KEYSTORE_B64 and optional RELEASE_* secrets."
+              exit 1
+            fi
+            echo "signing_mode=persistent" >> "$GITHUB_OUTPUT"
           elif [ ! -f app/release.keystore ]; then
+            echo "::warning::SIGNING_KEYSTORE_B64 secret is not set. Generating an ephemeral CI keystore — APKs from this run cannot update an existing install without uninstalling first."
             keytool -genkeypair -v \
               -keystore app/release.keystore \
-              -storepass scrib_release_pass \
-              -alias scrib_release \
-              -keypass scrib_release_pass \
+              -storepass "$STORE_PASS" \
+              -alias "$KEY_ALIAS" \
+              -keypass "$KEY_PASS" \
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Scrib CI Build, OU=Transcriber, O=Scrib, C=US"
+            echo "signing_mode=ephemeral" >> "$GITHUB_OUTPUT"
+          else
+            echo "signing_mode=persistent" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Resolve build flags
@@ -194,6 +211,10 @@ jobs:
             --no-daemon
 
       - name: Build APK
+        env:
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD || secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
           ./gradlew ${{ steps.cfg.outputs.assemble_task }} \
@@ -201,6 +222,26 @@ jobs:
             -Pabis="${{ needs.plan.outputs.abis }}" \
             -Pchaquopy.buildPython="${{ steps.cfg.outputs.python_bin }}" \
             --no-daemon
+
+      - name: Verify APK signing & 16 KB page alignment
+        run: |
+          TOOLS="${ANDROID_HOME}/build-tools/35.0.0"
+          FOUND=0
+          for apk in $(find app/build/outputs/apk -type f -name '*.apk'); do
+            FOUND=1
+            if [[ "$apk" == *-unsigned.apk ]]; then
+              echo "::error::Refusing to package unsigned APK: $apk"
+              exit 1
+            fi
+            echo "Verifying signature for $apk"
+            "$TOOLS/apksigner" verify --verbose --print-certs "$apk"
+            echo "Verifying 16 KB page alignment for $apk"
+            "$TOOLS/zipalign" -c -P 16 4 "$apk"
+          done
+          if [ "$FOUND" -eq 0 ]; then
+            echo "No APK files found under app/build/outputs/apk" >&2
+            exit 1
+          fi
 
       - name: Package APK artifacts
         run: |
@@ -246,10 +287,16 @@ jobs:
       - name: Publish APKs to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          HAS_PERSISTENT_KEY: ${{ secrets.SIGNING_KEYSTORE_B64 != '' || secrets.RELEASE_KEYSTORE_B64 != '' }}
         run: |
           TAG="v${{ needs.plan.outputs.version }}"
           TITLE="Transcriber ${TAG}"
-          NOTES="Automated APK build for ${TAG} (variants: ${{ join(fromJSON(needs.plan.outputs.variants), ', ') }}, ABIs: ${{ needs.plan.outputs.abis }}, build: ${{ needs.plan.outputs.build_type }})."
+          if [ "$HAS_PERSISTENT_KEY" = "true" ]; then
+            SIGNING_NOTE="Signed with persistent release keystore."
+          else
+            SIGNING_NOTE="Signed with an ephemeral CI key (uninstall any previously installed build before installing, or configure SIGNING_KEYSTORE_B64 in repository secrets)."
+          fi
+          NOTES="Automated APK build for ${TAG} (variants: ${{ join(fromJSON(needs.plan.outputs.variants), ', ') }}, ABIs: ${{ needs.plan.outputs.abis }}, build: ${{ needs.plan.outputs.build_type }}). ${SIGNING_NOTE}"
 
           ls -lh apks/
           git push --force origin "$GITHUB_SHA:refs/tags/${TAG}"
