@@ -5,10 +5,10 @@ Transcriber is an offline-first, privacy-focused Android application designed fo
 
 ---
 
-## 2. Current Release (`v0.88`)
+## 2. Current Release (`v0.90`)
 - **Native C++ & ONNX Engines:** On-device ASR via `transcribe.cpp` / `whisper.cpp` / `ggml` (plus optional `sherpa-onnx` in `max` builds) and speaker diarization via WeSpeaker CAM++ ONNX.
 - **Readable Transcript Formatting:** Sentence-boundary paragraph breaking (configurable 20–200 word threshold), `[MM:SS]` / `[HH:MM:SS]` time markers, optional accessible speaker colorization, and OpenXML `.docx` export alongside `.txt`, `.srt`, `.vtt`, and `.lrc`.
-- **Completed Release History:** All completed milestones (Priorities 1–66) have been archived in [`CHANGELOG.md`](CHANGELOG.md).
+- **Completed Release History:** All completed milestones (Priorities 1–69) have been archived in [`CHANGELOG.md`](CHANGELOG.md).
 
 ---
 
@@ -48,18 +48,7 @@ Run one of the commands below in your local repo root on your PC to copy the Bas
 - *(No active Phase 1 items — Priorities 62–63 shipped in `v0.87`.)*
 
 ### Phase 2: Core Accuracy, Speed & Hardening
-- [ ] **Priority 67 — Lazy Transcript History Index & Cross-Transcript Search** `[Antigravity Recommended]`
-  - Store a lightweight metadata index for instant Transcripts tab loading, enabling global search and batch export/delete across saved transcripts.
-  - *Mitigation:* Store `fileLastModified`/`fileSize` per entry in an atomic `history_index.json`, keep `files/history/*.json` as the source of truth with automatic rebuild of missing/changed entries, and run full-text search on `Dispatchers.IO` one file at a time.
-  - *Environment note:* Touches interactive Compose search/multi-select UI, Android SAF batch export, and `org.json.JSONObject` (stubbed in JVM tests), so it is safer to build and tap-test directly in Antigravity on a real device.
-- [ ] **Priority 68 — Download Checksums & Remote Credential Hardening** `[Antigravity Recommended]`
-  - Add SHA-256 verification for catalog model downloads, restrict cleartext `http://` endpoints to local/private networks, encrypt stored remote API keys with Android Keystore, and move release keystore passwords in `app/build.gradle` to environment/local properties.
-  - *Mitigation:* Preserve existing `release.keystore` CI/local fallback behavior so APK upgrade signatures never break, and migrate existing plain-text endpoint keys seamlessly on first read.
-  - *Environment note:* Needs real device verification for Android Keystore encryption and local/CI verification with your actual `release.keystore` and `max`/`remote` builds.
-- [ ] **Priority 69 — Opt-In External AIDL Service Access** `[Antigravity Recommended]`
-  - Gate the exported `TranscriptionService` behind a user setting or permission check so unauthorized local apps cannot silently trigger transcription or remote API usage.
-  - *Mitigation:* Expose as an explicit toggle/permission with clear UX messaging so intentional third-party OpenTranscribe integrations can still be enabled without breaking.
-  - *Environment note:* Requires device/emulator testing of AIDL binder binding and permission enforcement.
+- *(No active Phase 2 items — Priorities 67–69 shipped in `v0.89`–`v0.90`.)*
 
 ### Phase 3: Major Workflow Features
 - [ ] **Priority 70 — Synchronized Audio Playback & Tap-to-Seek** `[Antigravity Recommended]`

@@ -103,12 +103,15 @@ data class EndpointSettings(
             )
             if (provider == EndpointProvider.CLOUDFLARE) {
                 require(settings.accountId.isNotEmpty()) { "Enter the Cloudflare account id" }
+                if (settings.accountId.startsWith("http://") || settings.accountId.startsWith("https://")) {
+                    EndpointSecurityPolicy.validateEndpointUrl(settings.accountId)
+                }
                 return settings.copy(
                     model = settings.model.ifEmpty { CLOUDFLARE_WHISPER_MODELS.first() }
                 )
             }
             require(settings.normalizedBaseUrl.isNotEmpty()) { "Enter the server address" }
-            require(settings.normalizedBaseUrl.startsWith("http")) { "The address must start with http" }
+            EndpointSecurityPolicy.validateEndpointUrl(settings.normalizedBaseUrl)
             return settings.copy(model = settings.model.ifEmpty { DEFAULT_MODEL })
         }
     }
@@ -127,9 +130,19 @@ object EndpointStore {
 
     fun settings(context: Context): EndpointSettings {
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val rawApiKey = prefs.getString(KEY_API_KEY, "").orEmpty()
+        val apiKey = if (rawApiKey.isNotEmpty() && !EndpointKeyCipher.isEncrypted(rawApiKey)) {
+            val encrypted = EndpointKeyCipher.encrypt(rawApiKey)
+            if (EndpointKeyCipher.isEncrypted(encrypted)) {
+                prefs.edit().putString(KEY_API_KEY, encrypted).apply()
+            }
+            rawApiKey
+        } else {
+            EndpointKeyCipher.decrypt(rawApiKey)
+        }
         return EndpointSettings(
             baseUrl = prefs.getString(KEY_BASE_URL, "").orEmpty(),
-            apiKey = prefs.getString(KEY_API_KEY, "").orEmpty(),
+            apiKey = apiKey,
             model = prefs.getString(KEY_MODEL, EndpointSettings.DEFAULT_MODEL).orEmpty(),
             name = prefs.getString(KEY_NAME, "").orEmpty(),
             provider = runCatching {
@@ -156,9 +169,10 @@ object EndpointStore {
     }
 
     fun save(context: Context, settings: EndpointSettings) {
+        val encryptedKey = EndpointKeyCipher.encrypt(settings.apiKey)
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString(KEY_BASE_URL, settings.baseUrl)
-            .putString(KEY_API_KEY, settings.apiKey)
+            .putString(KEY_API_KEY, encryptedKey)
             .putString(KEY_MODEL, settings.model)
             .putString(KEY_NAME, settings.name)
             .putString(KEY_PROVIDER, settings.provider.name)

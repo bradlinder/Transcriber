@@ -1,4 +1,4 @@
-package org.scrib.transcriber
+﻿package org.scrib.transcriber
 
 import android.content.Context
 import android.content.Intent
@@ -151,7 +151,7 @@ internal data class Actions(
     val onTogglePinned: (String) -> Unit
 )
 
-private enum class TranscriberTab(val labelRes: Int, val icon: Int) {
+internal enum class TranscriberTab(val labelRes: Int, val icon: Int) {
     Home(R.string.nav_home, R.drawable.ic_tab_home),
     Record(R.string.nav_record, R.drawable.ic_tab_transcripts),
     File(R.string.nav_transcribe, R.drawable.ic_tab_graphic_eq),
@@ -201,6 +201,7 @@ fun TranscriberScreen(
     onSelectAppTheme: (String) -> Unit = {},
     onSelectDefaultFormat: (String) -> Unit = {},
     onColorizeSpeakerLabelsChange: (Boolean) -> Unit = {},
+    onAllowExternalServiceChange: (Boolean) -> Unit = {},
     onRenameSpeaker: (String, String) -> Unit = { _, _ -> },
     onRenameSpeakerInstance: (Int, String) -> Unit = { _, _ -> },
     onDeleteSpeakerLabel: (Int) -> Unit = {},
@@ -214,6 +215,15 @@ fun TranscriberScreen(
     onToggleColorizeSpeakers: (Boolean) -> Unit = {},
     onUpdateHistoryEntry: (String, List<TranscriptSegment>) -> Unit = { _, _ -> },
     onUpdateHistoryColorize: (String, Boolean) -> Unit = { _, _ -> },
+    openedHistoryEntry: TranscriptHistory.Entry? = null,
+    onOpenHistoryEntry: (String) -> Unit = {},
+    onCloseHistoryEntry: () -> Unit = {},
+    historySearchQuery: String = "",
+    historySearchResults: List<TranscriptHistory.SearchMatch>? = null,
+    historySearchBusy: Boolean = false,
+    onHistorySearchQueryChange: (String) -> Unit = {},
+    onShareHistoryEntries: (Set<String>) -> Unit = {},
+    onExportHistoryZip: (Set<String>, Uri) -> Unit = { _, _ -> },
     batchState: BatchBatchState = BatchBatchState(),
     onPickBatchFiles: () -> Unit = {},
     onStartBatch: () -> Unit = {},
@@ -228,7 +238,6 @@ fun TranscriberScreen(
     var showLanguages by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<String?>(null) }
     var showBenchmarks by rememberSaveable { mutableStateOf(false) }
-    var openHistoryId by rememberSaveable { mutableStateOf<String?>(null) }
     var showBatchDialog by remember { mutableStateOf(false) }
     var prevBatchCount by remember { mutableStateOf(0) }
     var isTranscriptionMinimized by rememberSaveable { mutableStateOf(false) }
@@ -292,17 +301,23 @@ fun TranscriberScreen(
                         state = state,
                         actions = actions,
                         onOpenTab = { tab = it },
-                        onOpenEntry = { openHistoryId = it.id }
+                        onOpenEntry = { onOpenHistoryEntry(it.id) }
                     )
                     TranscriberTab.Record -> RecordTab(
-                        state,
-                        actions,
+                        state = state,
+                        actions = actions,
+                        searchQuery = historySearchQuery,
+                        searchResults = historySearchResults,
+                        searchBusy = historySearchBusy,
+                        onSearchQueryChange = onHistorySearchQueryChange,
                         onOpenTab = { tab = it },
                         onRecord = { microphone.launch(android.Manifest.permission.RECORD_AUDIO) },
-                        onOpenEntry = { openHistoryId = it.id },
+                        onOpenEntry = { onOpenHistoryEntry(it.id) },
                         onDeleteEntry = onDeleteHistory,
                         onDeleteEntries = onDeleteHistoryEntries,
-                        onRenameEntry = onRenameHistory
+                        onRenameEntry = onRenameHistory,
+                        onShareEntries = onShareHistoryEntries,
+                        onExportEntriesZip = onExportHistoryZip
                     )
                     TranscriberTab.File -> FileTab(
                         state,
@@ -325,6 +340,7 @@ fun TranscriberScreen(
                         onSelectAppTheme = onSelectAppTheme,
                         onSelectDefaultFormat = onSelectDefaultFormat,
                         onColorizeSpeakerLabelsChange = onColorizeSpeakerLabelsChange,
+                        onAllowExternalServiceChange = onAllowExternalServiceChange,
                         onToggleStandard = {
                             val next = !modelsExpanded
                             modelsExpanded = next
@@ -436,15 +452,7 @@ fun TranscriberScreen(
             onRemoveItem = onRemoveBatchItem,
             onOpenItem = { item ->
                 if (item.resultText != null) {
-                    val entry = TranscriptHistory.Entry(
-                        id = item.id,
-                        savedAtMs = System.currentTimeMillis(),
-                        fileName = item.fileName,
-                        modelName = null,
-                        text = item.resultText,
-                        segments = item.segments
-                    )
-                    openHistoryId = entry.id
+                    onOpenHistoryEntry(item.id)
                 }
             }
         )
@@ -485,20 +493,18 @@ fun TranscriberScreen(
         }
     }
 
-    openHistoryId?.let { id ->
-        state.history.firstOrNull { it.id == id }?.let { entry ->
-            HistoryEntryDialog(
-                entry = entry,
-                defaultExportFormat = state.defaultExportFormat,
-                defaultColorizeSpeakers = state.colorizeSpeakerLabels,
-                onClose = { openHistoryId = null },
-                onSaveFile = { uri, format, segments, showTimestamps, showSpeakers, colorizeSpeakers, text ->
-                    onSaveHistoryFile(id, uri, text, format, segments, showTimestamps, showSpeakers, colorizeSpeakers, entry.fileName)
-                },
-                onUpdateEntry = onUpdateHistoryEntry,
-                onUpdateColorize = onUpdateHistoryColorize
-            )
-        }
+    openedHistoryEntry?.let { entry ->
+        HistoryEntryDialog(
+            entry = entry,
+            defaultExportFormat = state.defaultExportFormat,
+            defaultColorizeSpeakers = state.colorizeSpeakerLabels,
+            onClose = onCloseHistoryEntry,
+            onSaveFile = { uri, format, segments, showTimestamps, showSpeakers, colorizeSpeakers, text ->
+                onSaveHistoryFile(entry.id, uri, text, format, segments, showTimestamps, showSpeakers, colorizeSpeakers, entry.fileName)
+            },
+            onUpdateEntry = onUpdateHistoryEntry,
+            onUpdateColorize = onUpdateHistoryColorize
+        )
     }
     deleteTarget?.let { target ->
         val context = LocalContext.current
@@ -517,7 +523,7 @@ private fun HomeTab(
     state: TranscriberUiState,
     actions: Actions,
     onOpenTab: (TranscriberTab) -> Unit,
-    onOpenEntry: (TranscriptHistory.Entry) -> Unit
+    onOpenEntry: (TranscriptHistory.Summary) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
     LazyColumn(
@@ -560,7 +566,7 @@ private fun HomeTab(
                     )
                     if (state.history.isNotEmpty()) {
                         TextButton(onClick = { onOpenTab(TranscriberTab.Record) }) {
-                            Text("View All (${state.history.size}) →", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text("View All (${state.history.size}) â†’", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -603,7 +609,7 @@ private fun HomeTab(
 }
 
 @Composable
-private fun RecentTranscriptCard(entry: TranscriptHistory.Entry, onClick: () -> Unit) {
+private fun RecentTranscriptCard(entry: TranscriptHistory.Summary, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     Surface(
         color = cs.surfaceContainer,
@@ -633,7 +639,7 @@ private fun RecentTranscriptCard(entry: TranscriptHistory.Entry, onClick: () -> 
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    entry.text.take(80).replace('\n', ' ').trim(),
+                    entry.preview.take(80),
                     fontSize = 11.5.sp,
                     color = cs.onSurfaceVariant,
                     maxLines = 1,
@@ -690,349 +696,6 @@ private fun QuickModelCard(row: ModelRow, actions: Actions) {
         }
     }
 }
-
-@Composable
-private fun RecordTab(
-    state: TranscriberUiState,
-    actions: Actions,
-    onOpenTab: (TranscriberTab) -> Unit,
-    onRecord: () -> Unit,
-    onOpenEntry: (TranscriptHistory.Entry) -> Unit,
-    onDeleteEntry: (String) -> Unit,
-    onDeleteEntries: (Set<String>) -> Unit = {},
-    onRenameEntry: (String, String) -> Unit = { _, _ -> }
-) {
-    if (state.firstRun) {
-        SingleCardColumn { NudgeCard(state, actions, onOpenSettings = { onOpenTab(TranscriberTab.Settings) }) }
-        return
-    }
-    val cs = MaterialTheme.colorScheme
-    val context = LocalContext.current
-    var isSelectionMode by rememberSaveable { mutableStateOf(false) }
-    val selectedIds = rememberSaveable(
-        saver = listSaver(
-            save = { it.toList() },
-            restore = { it.toMutableStateList() }
-        )
-    ) { mutableStateListOf<String>() }
-    var showBulkDeleteConfirm by rememberSaveable { mutableStateOf(false) }
-
-    BackHandler(enabled = isSelectionMode) {
-        isSelectionMode = false
-        selectedIds.clear()
-    }
-
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp)
-    ) {
-        item { Spacer(Modifier.height(16.dp)) }
-        item {
-            if (!isSelectionMode) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp, bottom = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        stringResource(R.string.history_section_title),
-                        fontSize = 15.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp,
-                        color = cs.primary
-                    )
-                }
-            } else {
-                Surface(
-                    color = cs.surfaceContainerHigh,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = {
-                                isSelectionMode = false
-                                selectedIds.clear()
-                            }) {
-                                Icon(
-                                    painterResource(R.drawable.ic_close),
-                                    contentDescription = "Cancel",
-                                    tint = cs.onSurface,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            Text(
-                                "${selectedIds.size} selected",
-                                fontSize = 14.sp, fontWeight = FontWeight.Bold, color = cs.onSurface
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = {
-                                if (selectedIds.size == state.history.size) {
-                                    selectedIds.clear()
-                                } else {
-                                    selectedIds.clear()
-                                    selectedIds.addAll(state.history.map { it.id })
-                                }
-                            }) {
-                                Text(
-                                    if (selectedIds.size == state.history.size) "Deselect All" else "Select All",
-                                    fontSize = 12.5.sp, fontWeight = FontWeight.Bold
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    val selectedEntries = state.history.filter { selectedIds.contains(it.id) }
-                                    if (selectedEntries.isNotEmpty()) {
-                                        val shareText = selectedEntries.joinToString("\n\n" + "=".repeat(40) + "\n\n") { entry ->
-                                            "--- ${entry.fileName} ---\n\n${entry.text}"
-                                        }
-                                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                            type = "text/plain"
-                                            putExtra(Intent.EXTRA_SUBJECT, "Transcripts (${selectedEntries.size})")
-                                            putExtra(Intent.EXTRA_TEXT, shareText)
-                                        }
-                                        context.startActivity(Intent.createChooser(sendIntent, "Share Transcripts"))
-                                    }
-                                },
-                                enabled = selectedIds.isNotEmpty()
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_action_share),
-                                    contentDescription = "Share",
-                                    tint = if (selectedIds.isNotEmpty()) cs.primary else cs.onSurfaceVariant.copy(alpha = 0.38f),
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            IconButton(
-                                onClick = { showBulkDeleteConfirm = true },
-                                enabled = selectedIds.isNotEmpty()
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_action_delete),
-                                    contentDescription = "Delete",
-                                    tint = if (selectedIds.isNotEmpty()) cs.error else cs.onSurfaceVariant.copy(alpha = 0.38f),
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if (state.history.isEmpty()) {
-            item {
-                Text(
-                    "No saved transcripts yet. Transcribe an audio file or start a recording from the Home tab to view saved transcripts here.",
-                    fontSize = 13.sp, fontWeight = FontWeight.Medium, color = cs.onSurfaceVariant,
-                    lineHeight = 18.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 12.dp)
-                )
-            }
-        } else {
-            items(state.history, key = { it.id }) { entry ->
-                val isSelected = selectedIds.contains(entry.id)
-                HistoryRowCard(
-                    entry = entry,
-                    isSelectionMode = isSelectionMode,
-                    isSelected = isSelected,
-                    onToggleSelect = {
-                        if (isSelected) selectedIds.remove(entry.id) else selectedIds.add(entry.id)
-                    },
-                    onEnterSelection = {
-                        isSelectionMode = true
-                        selectedIds.clear()
-                        selectedIds.add(entry.id)
-                    },
-                    onOpen = { onOpenEntry(entry) },
-                    onDelete = { onDeleteEntry(entry.id) },
-                    onRename = { newName -> onRenameEntry(entry.id, newName) }
-                )
-            }
-        }
-    }
-
-    if (showBulkDeleteConfirm && selectedIds.isNotEmpty()) {
-        AlertDialog(
-            onDismissRequest = { showBulkDeleteConfirm = false },
-            title = { Text("Delete ${selectedIds.size} Transcripts?") },
-            text = { Text("Are you sure you want to delete the selected transcripts? This action cannot be undone.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    onDeleteEntries(selectedIds.toSet())
-                    selectedIds.clear()
-                    isSelectionMode = false
-                    showBulkDeleteConfirm = false
-                }) {
-                    Text("Delete", color = cs.error, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showBulkDeleteConfirm = false }) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun HistoryRowCard(
-    entry: TranscriptHistory.Entry,
-    isSelectionMode: Boolean = false,
-    isSelected: Boolean = false,
-    onToggleSelect: () -> Unit = {},
-    onEnterSelection: () -> Unit = {},
-    onOpen: () -> Unit,
-    onDelete: () -> Unit,
-    onRename: (String) -> Unit = {},
-    showMetadata: Boolean = true
-) {
-    val cs = MaterialTheme.colorScheme
-    var menuExpanded by remember { mutableStateOf(false) }
-    var showRenameDialog by remember { mutableStateOf(false) }
-    var renameText by remember(entry.fileName) { mutableStateOf(entry.fileName) }
-
-    Surface(
-        color = if (isSelected) cs.primaryContainer.copy(alpha = 0.45f) else cs.surfaceContainer,
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = 10.dp)
-            .combinedClickable(
-                onClick = {
-                    if (isSelectionMode) {
-                        onToggleSelect()
-                    } else {
-                        onOpen()
-                    }
-                },
-                onLongClick = {
-                    if (!isSelectionMode) {
-                        onEnterSelection()
-                    } else {
-                        onToggleSelect()
-                    }
-                }
-            )
-    ) {
-        Row(
-            modifier = Modifier.padding(start = 12.dp, end = 8.dp, top = 12.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (isSelectionMode) {
-                Checkbox(
-                    checked = isSelected,
-                    onCheckedChange = { onToggleSelect() },
-                    modifier = Modifier.padding(end = 6.dp)
-                )
-            }
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            entry.fileName,
-                            fontSize = 14.sp, fontWeight = FontWeight.Bold, color = cs.onSurface,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            historyTimestamp(entry.savedAtMs),
-                            fontSize = 12.sp, fontWeight = FontWeight.Medium, color = cs.onSurfaceVariant
-                        )
-                    }
-
-                    if (!isSelectionMode) {
-                        Box {
-                            IconButton(onClick = { menuExpanded = true }) {
-                                Text("⋮", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = cs.onSurfaceVariant)
-                            }
-                            DropdownMenu(
-                                expanded = menuExpanded,
-                                onDismissRequest = { menuExpanded = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Open") },
-                                    onClick = { menuExpanded = false; onOpen() }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Rename") },
-                                    onClick = {
-                                        menuExpanded = false
-                                        renameText = entry.fileName
-                                        showRenameDialog = true
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Delete") },
-                                    onClick = { menuExpanded = false; onDelete() }
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (showMetadata) {
-                    val uniqueSpeakers = remember(entry.segments) { entry.segments.uniqueSpeakers() }
-                    if (uniqueSpeakers.isNotEmpty()) {
-                        Spacer(Modifier.height(4.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            AssistChip(
-                                onClick = if (isSelectionMode) onToggleSelect else onOpen,
-                                label = { Text("${uniqueSpeakers.size} Speakers", fontSize = 11.sp) }
-                            )
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    entry.text,
-                    fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = cs.onSurfaceVariant,
-                    lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
-
-    if (showRenameDialog) {
-        AlertDialog(
-            onDismissRequest = { showRenameDialog = false },
-            title = { Text("Rename Transcript") },
-            text = {
-                OutlinedTextField(
-                    value = renameText,
-                    onValueChange = { renameText = it },
-                    label = { Text("File Name") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val clean = renameText.trim()
-                        if (clean.isNotBlank()) {
-                            onRename(clean)
-                        }
-                        showRenameDialog = false
-                    }
-                ) {
-                    Text("Save", fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRenameDialog = false }) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
-}
-
-private fun historyTimestamp(timestampMs: Long): String =
-    DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(timestampMs))
 
 @Composable
 private fun FileTab(
@@ -1147,6 +810,7 @@ private fun SettingsTab(
     onSelectAppTheme: (String) -> Unit = {},
     onSelectDefaultFormat: (String) -> Unit = {},
     onColorizeSpeakerLabelsChange: (Boolean) -> Unit = {},
+    onAllowExternalServiceChange: (Boolean) -> Unit = {},
     onOpenDictionary: () -> Unit,
     onOpenBenchmarks: () -> Unit,
     onSelfTest: () -> Unit,
@@ -1210,8 +874,8 @@ private fun SettingsTab(
             item {
                 Column(Modifier.padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     AddButton("+", stringResource(R.string.add_from_hf), onAddCustom)
-                    AddButton("↥", stringResource(R.string.import_bin), onImportBin)
-                    AddButton("↧", stringResource(R.string.import_external), onImportExternal)
+                    AddButton("â†¥", stringResource(R.string.import_bin), onImportBin)
+                    AddButton("â†§", stringResource(R.string.import_external), onImportExternal)
                 }
             }
         }
@@ -1296,11 +960,12 @@ private fun SettingsTab(
         if (BuildConfig.LOCAL_MODELS) {
             item { BenchmarkEntry(state.benchmarkRuns, onOpenBenchmarks) }
         }
+        item { ExternalServiceSettingCard(state.allowExternalService, onAllowExternalServiceChange) }
     }
 }
 
 @Composable
-private fun SingleCardColumn(content: @Composable () -> Unit) {
+internal fun SingleCardColumn(content: @Composable () -> Unit) {
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp)
@@ -1324,7 +989,7 @@ private fun ServiceCard(title: String, subtitle: String? = null, onClick: () -> 
                 }
             }
             Spacer(Modifier.width(16.dp))
-            Text("›", fontSize = 22.sp, color = cs.onSurfaceVariant)
+            Text("â€º", fontSize = 22.sp, color = cs.onSurfaceVariant)
         }
     }
 }
@@ -1434,7 +1099,7 @@ private fun StatusCard(state: TranscriberUiState, onOpenSettings: (() -> Unit)? 
 }
 
 @Composable
-private fun NudgeCard(state: TranscriberUiState, actions: Actions, onOpenSettings: (() -> Unit)? = null) {
+internal fun NudgeCard(state: TranscriberUiState, actions: Actions, onOpenSettings: (() -> Unit)? = null) {
     val cs = MaterialTheme.colorScheme
     val base = state.standard.firstOrNull { it.recommended }
     Surface(color = cs.primaryContainer, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 16.dp)) {
@@ -1601,7 +1266,7 @@ internal fun ModelRowCard(row: ModelRow, actions: Actions, onRequestDelete: (Str
                         if (active) Pill(stringResource(R.string.active_pill), cs.primary, cs.onPrimary, Modifier.align(Alignment.CenterVertically))
                         if (row.recommended && !active) Pill(stringResource(R.string.recommended).uppercase(), cs.primary, cs.onPrimary, Modifier.align(Alignment.CenterVertically))
                     }
-                    Text("${row.badge} · $sizePart", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = onBgVar, modifier = Modifier.padding(top = 4.dp))
+                    Text("${row.badge} Â· $sizePart", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = onBgVar, modifier = Modifier.padding(top = 4.dp))
                     if (row.state == RowState.Failed) {
                         Text(stringResource(R.string.row_download_failed), fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = cs.error, modifier = Modifier.padding(top = 5.dp))
                     }
@@ -1859,7 +1524,7 @@ private fun BenchmarkBatchControl(
 }
 
 // Pre-fills the save dialog with the transcript name and, when the provider supports it, opens
-// the picker at the source recording's location — SAF cannot write there without the user's pick.
+// the picker at the source recording's location â€” SAF cannot write there without the user's pick.
 private class CreateTranscriptDocument(private val initialUri: Uri?, mimeType: String) : ActivityResultContracts.CreateDocument(mimeType) {
     override fun createIntent(context: Context, input: String): Intent =
         super.createIntent(context, input).apply {
@@ -1871,7 +1536,7 @@ private class CreateTranscriptDocument(private val initialUri: Uri?, mimeType: S
 }
 
 // Document providers rewrite a file name whose extension disagrees with the type they were asked
-// for — .srt would come back as .srt.txt. Asking for the type the platform itself maps the
+// for â€” .srt would come back as .srt.txt. Asking for the type the platform itself maps the
 // extension to keeps the name, and an unmapped one passes as an opaque file rather than as text.
 private fun transcriptMimeType(format: TranscriptFormat): String =
     MimeTypeMap.getSingleton().getMimeTypeFromExtension(format.extension) ?: "application/octet-stream"
@@ -2270,11 +1935,11 @@ private fun FindReplaceBar(
                 )
 
                 IconButton(onClick = onPrevMatch, enabled = matchCount > 0) {
-                    Text("▲", fontSize = 12.sp, color = if (matchCount > 0) cs.primary else cs.outline)
+                    Text("â–²", fontSize = 12.sp, color = if (matchCount > 0) cs.primary else cs.outline)
                 }
 
                 IconButton(onClick = onNextMatch, enabled = matchCount > 0) {
-                    Text("▼", fontSize = 12.sp, color = if (matchCount > 0) cs.primary else cs.outline)
+                    Text("â–¼", fontSize = 12.sp, color = if (matchCount > 0) cs.primary else cs.outline)
                 }
 
                 IconButton(onClick = onCloseSearch) {
@@ -3325,7 +2990,7 @@ private fun FullScreenTranscriptScreen(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(
-                                "Transcription in progress… Live text will appear here.",
+                                "Transcription in progressâ€¦ Live text will appear here.",
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = cs.onSurfaceVariant
@@ -3335,7 +3000,7 @@ private fun FullScreenTranscriptScreen(
                     isFullDocumentEditing -> {
                         Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp)) {
                             Text(
-                                "Full-Document Editor — edit text freely, tap ✓ when done:",
+                                "Full-Document Editor â€” edit text freely, tap âœ“ when done:",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = cs.primary,
@@ -3640,11 +3305,11 @@ private fun TranscriptionMiniBar(
                         val statusText = when {
                             transcription.running -> {
                                 val pct = if (transcription.percent in 0..100) "${transcription.percent}%" else "Transcribing..."
-                                val eta = transcription.etaMs?.let { " • ETA ${remaining(context, it)}" } ?: ""
+                                val eta = transcription.etaMs?.let { " â€¢ ETA ${remaining(context, it)}" } ?: ""
                                 "$pct$eta"
                             }
                             transcription.error != null -> "Failed: ${transcription.error}"
-                            else -> "Transcription Complete • Tap to view"
+                            else -> "Transcription Complete â€¢ Tap to view"
                         }
                         Text(
                             statusText,
@@ -3912,16 +3577,16 @@ private fun memoryText(megabytes: Int): String =
     }
 
 @Composable
-private fun memoryOrDash(megabytes: Int): String = if (megabytes > 0) memoryText(megabytes) else "—"
+private fun memoryOrDash(megabytes: Int): String = if (megabytes > 0) memoryText(megabytes) else "â€”"
 
-private fun elapsedOrDash(ms: Long): String = if (ms > 0L) elapsed(ms) else "—"
+private fun elapsedOrDash(ms: Long): String = if (ms > 0L) elapsed(ms) else "â€”"
 
 private fun rtfText(metrics: TranscriptionMetrics): String =
-    metrics.rtf?.let { String.format(Locale.ROOT, "%.2f", it) } ?: "—"
+    metrics.rtf?.let { String.format(Locale.ROOT, "%.2f", it) } ?: "â€”"
 
 // The engine only starts reporting once decoding is done and the model is loaded, so the bar spins
 // until then rather than sitting at a misleading zero. The line underneath doubles as the promise
-// that walking away is safe — the run keeps going in the notification.
+// that walking away is safe â€” the run keeps going in the notification.
 @Composable
 private fun RunProgress(t: TranscribeUi) {
     val cs = MaterialTheme.colorScheme
@@ -3993,7 +3658,7 @@ private fun LanguageEntry(onClick: () -> Unit) {
                 Text(stringResource(R.string.lang_entry_sub), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = cs.onSurfaceVariant, lineHeight = 16.sp)
             }
             Spacer(Modifier.width(16.dp))
-            Text("›", fontSize = 22.sp, color = cs.onSurfaceVariant)
+            Text("â€º", fontSize = 22.sp, color = cs.onSurfaceVariant)
         }
     }
 }
@@ -4083,7 +3748,7 @@ private fun ExpectedSpeakersEntry(expectedKey: String, onExpectedChange: (String
                             )
                             Spacer(Modifier.weight(1f))
                             if (selected) {
-                                Text("✓", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = cs.primary)
+                                Text("âœ“", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = cs.primary)
                             }
                         }
                     }
@@ -4097,9 +3762,9 @@ private fun ExpectedSpeakersEntry(expectedKey: String, onExpectedChange: (String
 private fun DiarizationSensitivityEntry(sensitivityKey: String, onSensitivityChange: (String) -> Unit) {
     val cs = MaterialTheme.colorScheme
     val options = listOf(
-        "low" to "Low (Loose — Merges similar voices)",
+        "low" to "Low (Loose â€” Merges similar voices)",
         "normal" to "Normal (Balanced default)",
-        "high" to "High (Strict — Keeps voices separate)",
+        "high" to "High (Strict â€” Keeps voices separate)",
         "very_high" to "Very High (Aggressive separation)",
         "ultra" to "Ultra (Extreme strictness)"
     )
@@ -4129,7 +3794,7 @@ private fun DiarizationSensitivityEntry(sensitivityKey: String, onSensitivityCha
                             )
                             Spacer(Modifier.weight(1f))
                             if (selected) {
-                                Text("✓", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = cs.primary)
+                                Text("âœ“", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = cs.primary)
                             }
                         }
                     }
@@ -4178,7 +3843,7 @@ private fun DictionaryEntry(enabled: Boolean, onClick: () -> Unit) {
                 )
             }
             Spacer(Modifier.width(16.dp))
-            Text("›", fontSize = 22.sp, color = cs.onSurfaceVariant)
+            Text("â€º", fontSize = 22.sp, color = cs.onSurfaceVariant)
         }
     }
 }
@@ -4192,7 +3857,7 @@ private fun BenchmarkEntry(runs: List<BenchmarkRun>, onClick: () -> Unit) {
     } else {
         stringResource(
             R.string.benchmark_latest,
-            latest.modelName ?: "—",
+            latest.modelName ?: "â€”",
             rtfText(latest.metrics),
             memoryText(latest.metrics.peakPssMb)
         )
@@ -4208,7 +3873,7 @@ private fun BenchmarkEntry(runs: List<BenchmarkRun>, onClick: () -> Unit) {
                 Text(subtitle, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = cs.onSurfaceVariant, lineHeight = 16.sp)
             }
             Spacer(Modifier.width(16.dp))
-            Text("›", fontSize = 22.sp, color = cs.onSurfaceVariant)
+            Text("â€º", fontSize = 22.sp, color = cs.onSurfaceVariant)
         }
     }
 }
@@ -4263,7 +3928,7 @@ internal fun BenchmarkRunCard(run: BenchmarkRun, modifier: Modifier = Modifier) 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        run.modelName ?: "—",
+                        run.modelName ?: "â€”",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         color = cs.onSurface,
@@ -4426,7 +4091,7 @@ private fun AddUrlDialog(onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
     )
 }
 
-private fun Modifier.clickableRow(shape: Shape, onClick: () -> Unit): Modifier =
+internal fun Modifier.clickableRow(shape: Shape, onClick: () -> Unit): Modifier =
     this.clip(shape).clickable(onClick = onClick)
 
 private fun openDictionary(context: android.content.Context) {

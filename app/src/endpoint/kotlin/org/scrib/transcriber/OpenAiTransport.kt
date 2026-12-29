@@ -95,6 +95,11 @@ object EndpointHttp {
     const val ERROR_BODY_CHARS = 200
 
     fun open(url: String, apiKey: String): HttpURLConnection {
+        try {
+            EndpointSecurityPolicy.validateEndpointUrl(url)
+        } catch (e: IllegalArgumentException) {
+            throw EndpointException(e.message ?: "Insecure endpoint URL")
+        }
         val connection = URL(url).openConnection() as HttpURLConnection
         connection.connectTimeout = CONNECT_TIMEOUT_MS
         connection.readTimeout = READ_TIMEOUT_MS

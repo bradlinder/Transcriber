@@ -23,6 +23,25 @@ object TranscriptHistory {
         val colorizeSpeakerLabels: Boolean? = null
     )
 
+    data class Summary(
+        val id: String,
+        val savedAtMs: Long,
+        val fileName: String,
+        val modelName: String?,
+        val preview: String,
+        val speakerCount: Int,
+        val colorizeSpeakerLabels: Boolean? = null,
+        val fileLastModified: Long = 0L,
+        val fileSize: Long = 0L
+    )
+
+    data class SearchMatch(
+        val summary: Summary,
+        val snippet: String?
+    )
+
+    private val indexLock = Any()
+
     fun save(context: Context, transcript: TranscribeUi): Entry {
         val entryId = transcript.historyId?.takeIf { it.isNotBlank() }
             ?: (System.currentTimeMillis().toString(36) + "-" + (0..9999).random())
@@ -35,15 +54,49 @@ object TranscriptHistory {
             segments = transcript.segments,
             colorizeSpeakerLabels = transcript.colorizeSpeakerLabels
         )
-        write(context, entry)
+        val written = write(context, entry)
+        if (written != null) {
+            upsertIndexEntry(context, entry.toSummary(written))
+        }
         return entry
     }
 
     fun load(context: Context): List<Entry> = loadFromDir(dir(context))
 
+    fun loadSummaries(context: Context): List<Summary> = synchronized(indexLock) {
+        val idxFile = indexFile(context)
+        val existing = readIndexMap(idxFile)
+        val files = listHistoryFiles(dir(context))
+        val reconciled = TranscriptHistoryIndex.reconcile(
+            existing = existing,
+            files = files,
+            idForFile = { it.nameWithoutExtension },
+            reader = { file -> runCatching { readSummary(file) }.getOrNull() }
+        )
+        if (reconciled.changed) {
+            writeIndexMap(idxFile, reconciled.summaries)
+        }
+        reconciled.summaries
+    }
+
+    fun loadEntry(context: Context, id: String): Entry? {
+        val target = file(context, id)
+        if (!target.isFile) return null
+        return runCatching { read(target) }.getOrNull()
+    }
+
+    fun searchSummaries(
+        context: Context,
+        summaries: List<Summary>,
+        query: String
+    ): List<SearchMatch> = TranscriptHistoryIndex.searchSummaries(summaries, query) { id ->
+        runCatching { readTextOnly(file(context, id)) }.getOrNull()
+    }
+
     fun delete(context: Context, id: String) {
         try {
             file(context, id).delete()
+            removeIndexEntry(context, id)
         } catch (e: Throwable) {
             Log.w(LOG_TAG, "Couldn't drop the kept transcript", e)
         }
@@ -56,7 +109,10 @@ object TranscriptHistory {
             val entry = read(existing) ?: return
             val cleanName = newName.trim().ifBlank { entry.fileName }
             val updatedEntry = entry.copy(fileName = cleanName)
-            write(context, updatedEntry)
+            val written = write(context, updatedEntry)
+            if (written != null) {
+                upsertIndexEntry(context, updatedEntry.toSummary(written))
+            }
         } catch (e: Throwable) {
             Log.w(LOG_TAG, "Couldn't rename history entry $id", e)
         }
@@ -69,7 +125,10 @@ object TranscriptHistory {
             val entry = read(existing) ?: return
             val newText = updatedSegments.format(TranscriptFormat.TXT)
             val updatedEntry = entry.copy(text = newText, segments = updatedSegments)
-            write(context, updatedEntry)
+            val written = write(context, updatedEntry)
+            if (written != null) {
+                upsertIndexEntry(context, updatedEntry.toSummary(written))
+            }
         } catch (e: Throwable) {
             Log.w(LOG_TAG, "Couldn't update history entry $id", e)
         }
@@ -81,7 +140,10 @@ object TranscriptHistory {
             if (!existing.exists()) return
             val entry = read(existing) ?: return
             val updatedEntry = entry.copy(colorizeSpeakerLabels = colorize)
-            write(context, updatedEntry)
+            val written = write(context, updatedEntry)
+            if (written != null) {
+                upsertIndexEntry(context, updatedEntry.toSummary(written))
+            }
         } catch (e: Throwable) {
             Log.w(LOG_TAG, "Couldn't update history entry colorize $id", e)
         }
@@ -97,7 +159,7 @@ object TranscriptHistory {
             .mapNotNull { file -> runCatching { read(file) }.getOrNull() }
             .sortedByDescending { it.savedAtMs }
 
-    internal fun writeEntryToDir(directory: File, entry: Entry) {
+    internal fun writeEntryToDir(directory: File, entry: Entry): File {
         val segments = JSONArray()
         entry.segments.forEach {
             segments.put(
@@ -119,7 +181,9 @@ object TranscriptHistory {
         if (entry.colorizeSpeakerLabels != null) {
             json.put(COLORIZE_SPEAKERS, entry.colorizeSpeakerLabels)
         }
-        writeFileAtomically(fileInDir(directory, entry.id), json.toString())
+        val target = fileInDir(directory, entry.id)
+        writeFileAtomically(target, json.toString())
+        return target
     }
 
     internal fun writeFileAtomically(target: File, content: String) {
@@ -158,13 +222,13 @@ object TranscriptHistory {
         }
     }
 
-    private fun write(context: Context, entry: Entry) {
+    private fun write(context: Context, entry: Entry): File? =
         try {
             writeEntryToDir(dir(context), entry)
         } catch (e: Throwable) {
             Log.w(LOG_TAG, "Couldn't keep the transcript", e)
+            null
         }
-    }
 
     private fun read(file: File): Entry? {
         val json = JSONObject(file.readText())
@@ -197,7 +261,123 @@ object TranscriptHistory {
         )
     }
 
+    private fun readSummary(file: File): Summary? {
+        val json = JSONObject(file.readText())
+        val text = json.optString(TEXT)
+        if (text.isBlank()) {
+            return null
+        }
+        val array = json.optJSONArray(SEGMENTS) ?: JSONArray()
+        val speakers = HashSet<String>()
+        for (i in 0 until array.length()) {
+            val speaker = array.getJSONObject(i).optString(SPEAKER).trim()
+            if (speaker.isNotEmpty()) speakers.add(speaker)
+        }
+        return Summary(
+            id = json.optString(ID).ifBlank { file.nameWithoutExtension },
+            savedAtMs = json.optLong(SAVED_AT),
+            fileName = json.optString(NAME),
+            modelName = json.optString(MODEL).takeIf { it.isNotBlank() },
+            preview = previewFromText(text),
+            speakerCount = speakers.size,
+            colorizeSpeakerLabels = if (json.has(COLORIZE_SPEAKERS)) json.getBoolean(COLORIZE_SPEAKERS) else null,
+            fileLastModified = file.lastModified(),
+            fileSize = file.length()
+        )
+    }
+
+    private fun readTextOnly(file: File): String? {
+        if (!file.isFile) return null
+        val json = JSONObject(file.readText())
+        return json.optString(TEXT).takeIf { it.isNotBlank() }
+    }
+
+    private fun Entry.toSummary(targetFile: File): Summary = Summary(
+        id = id,
+        savedAtMs = savedAtMs,
+        fileName = fileName,
+        modelName = modelName,
+        preview = previewFromText(text),
+        speakerCount = segments.uniqueSpeakers().size,
+        colorizeSpeakerLabels = colorizeSpeakerLabels,
+        fileLastModified = targetFile.lastModified(),
+        fileSize = targetFile.length()
+    )
+
+    private fun previewFromText(text: String): String =
+        text.replace(PREVIEW_WS_REGEX, " ").trim().take(PREVIEW_MAX_CHARS)
+
+    private fun upsertIndexEntry(context: Context, summary: Summary) {
+        synchronized(indexLock) {
+            val idxFile = indexFile(context)
+            val map = readIndexMap(idxFile).toMutableMap()
+            map[summary.id] = summary
+            writeIndexMap(idxFile, map.values.sortedByDescending { it.savedAtMs })
+        }
+    }
+
+    private fun removeIndexEntry(context: Context, id: String) {
+        synchronized(indexLock) {
+            val idxFile = indexFile(context)
+            if (!idxFile.isFile) return
+            val map = readIndexMap(idxFile).toMutableMap()
+            val removed = map.remove(id) != null
+            if (removed) {
+                writeIndexMap(idxFile, map.values.sortedByDescending { it.savedAtMs })
+            }
+        }
+    }
+
+    private fun readIndexMap(file: File): Map<String, Summary> = runCatching {
+        if (!file.isFile) return emptyMap()
+        val array = JSONArray(file.readText())
+        val map = LinkedHashMap<String, Summary>(array.length())
+        for (i in 0 until array.length()) {
+            val obj = array.getJSONObject(i)
+            val id = obj.optString(ID)
+            if (id.isBlank()) continue
+            map[id] = Summary(
+                id = id,
+                savedAtMs = obj.optLong(SAVED_AT),
+                fileName = obj.optString(NAME),
+                modelName = obj.optString(MODEL).takeIf { it.isNotBlank() },
+                preview = obj.optString(PREVIEW),
+                speakerCount = obj.optInt(SPEAKER_COUNT, 0),
+                colorizeSpeakerLabels = if (obj.has(COLORIZE_SPEAKERS)) obj.getBoolean(COLORIZE_SPEAKERS) else null,
+                fileLastModified = obj.optLong(FILE_LAST_MODIFIED, 0L),
+                fileSize = obj.optLong(FILE_SIZE, 0L)
+            )
+        }
+        map
+    }.getOrElse { emptyMap() }
+
+    private fun writeIndexMap(file: File, summaries: List<Summary>) {
+        runCatching {
+            val array = JSONArray()
+            summaries.forEach { s ->
+                val obj = JSONObject()
+                    .put(ID, s.id)
+                    .put(SAVED_AT, s.savedAtMs)
+                    .put(NAME, s.fileName)
+                    .put(MODEL, s.modelName.orEmpty())
+                    .put(PREVIEW, s.preview)
+                    .put(SPEAKER_COUNT, s.speakerCount)
+                    .put(FILE_LAST_MODIFIED, s.fileLastModified)
+                    .put(FILE_SIZE, s.fileSize)
+                if (s.colorizeSpeakerLabels != null) {
+                    obj.put(COLORIZE_SPEAKERS, s.colorizeSpeakerLabels)
+                }
+                array.put(obj)
+            }
+            writeFileAtomically(file, array.toString())
+        }.onFailure { e ->
+            Log.w(LOG_TAG, "Couldn't write history index", e)
+        }
+    }
+
     private fun dir(context: Context) = File(context.filesDir, DIR)
+
+    private fun indexFile(context: Context) = File(context.filesDir, INDEX_FILE)
 
     private fun file(context: Context, id: String) = fileInDir(dir(context), id)
 
@@ -209,6 +389,7 @@ object TranscriptHistory {
 
     private const val LOG_TAG = "TranscriptHistory"
     private const val DIR = "history"
+    private const val INDEX_FILE = "history_index.json"
     private const val ID = "id"
     private const val SAVED_AT = "savedAt"
     private const val NAME = "name"
@@ -220,4 +401,10 @@ object TranscriptHistory {
     private const val PARAGRAPH = "paragraph"
     private const val SPEAKER = "speaker"
     private const val COLORIZE_SPEAKERS = "colorizeSpeakerLabels"
+    private const val PREVIEW = "preview"
+    private const val SPEAKER_COUNT = "speakerCount"
+    private const val FILE_LAST_MODIFIED = "fileLastModified"
+    private const val FILE_SIZE = "fileSize"
+    private const val PREVIEW_MAX_CHARS = 200
+    private val PREVIEW_WS_REGEX = Regex("""\s+""")
 }

@@ -46,8 +46,8 @@ android {
         applicationId "org.scrib.transcriber${suffix}"
         minSdk 26
         targetSdk 35
-        versionCode 88
-        versionName '0.88'
+        versionCode 90
+        versionName '0.90'
 
         resValue 'string', 'app_name', appName
 
@@ -112,11 +112,23 @@ android {
     }
 
     signingConfigs {
+        def resolveSigningProp = { String envKey, String localKey, String fallback ->
+            def fromEnv = System.getenv(envKey)
+            if (fromEnv != null && !fromEnv.trim().isEmpty()) return fromEnv
+            def fromLocal = localProps.getProperty(localKey)
+            if (fromLocal != null && !fromLocal.trim().isEmpty()) return fromLocal
+            def fromProject = project.findProperty(localKey)?.toString()
+            if (fromProject != null && !fromProject.trim().isEmpty()) return fromProject
+            return fallback
+        }
+        def resolvedStorePassword = resolveSigningProp("RELEASE_STORE_PASSWORD", "release.storePassword", "scrib_release_pass")
+        def resolvedKeyAlias = resolveSigningProp("RELEASE_KEY_ALIAS", "release.keyAlias", "scrib_release")
+        def resolvedKeyPassword = resolveSigningProp("RELEASE_KEY_PASSWORD", "release.keyPassword", resolvedStorePassword)
         release {
             storeFile file("release.keystore")
-            storePassword System.getenv("RELEASE_STORE_PASSWORD") ?: "scrib_release_pass"
-            keyAlias System.getenv("RELEASE_KEY_ALIAS") ?: "scrib_release"
-            keyPassword System.getenv("RELEASE_KEY_PASSWORD") ?: (System.getenv("RELEASE_STORE_PASSWORD") ?: "scrib_release_pass")
+            storePassword resolvedStorePassword
+            keyAlias resolvedKeyAlias
+            keyPassword resolvedKeyPassword
             v1SigningEnabled true
             v2SigningEnabled true
             enableV3Signing true

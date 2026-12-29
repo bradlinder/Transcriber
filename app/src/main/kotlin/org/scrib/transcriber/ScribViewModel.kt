@@ -53,7 +53,7 @@ data class TranscriberUiState(
     val benchmarkRuns: List<BenchmarkRun>,
     val benchmarkBatch: BenchmarkBatchState,
     val benchmarkModelCount: Int,
-    val history: List<TranscriptHistory.Entry>,
+    val history: List<TranscriptHistory.Summary>,
     val pinnedIds: Set<String>,
     val remoteHost: String?,
     val paragraphWordThreshold: Int = 70,
@@ -61,7 +61,8 @@ data class TranscriberUiState(
     val expectedSpeakersKey: String = "auto",
     val appTheme: String = "system",
     val defaultExportFormat: String = "docx",
-    val colorizeSpeakerLabels: Boolean = false
+    val colorizeSpeakerLabels: Boolean = false,
+    val allowExternalService: Boolean = false
 )
 
 // A take in progress: how long it has been running and the recent microphone levels the meter
@@ -194,8 +195,14 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
             expectedSpeakersKey = ModelManager.expectedSpeakersKey(ctx),
             appTheme = ModelManager.appTheme(ctx),
             defaultExportFormat = ModelManager.defaultExportFormat(ctx),
-            colorizeSpeakerLabels = ModelManager.colorizeSpeakerLabels(ctx)
+            colorizeSpeakerLabels = ModelManager.colorizeSpeakerLabels(ctx),
+            allowExternalService = ModelManager.allowExternalService(ctx)
         )
+    }
+
+    fun setAllowExternalService(enabled: Boolean) {
+        ModelManager.setAllowExternalService(ctx, enabled)
+        push()
     }
 
     fun setColorizeSpeakerLabels(enabled: Boolean) {
@@ -442,7 +449,8 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             BatchQueueManager.setRunning(false)
-            historyCache = TranscriptHistory.load(ctx)
+            historyCache = TranscriptHistory.loadSummaries(ctx)
+            refreshActiveHistorySearch()
             push()
         }
     }
@@ -652,6 +660,7 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
                             TranscriptionRun.setHistoryId(savedEntry.id)
                             historyCache = null
                         }
+                        refreshActiveHistorySearch()
                         push()
                     }
                 }
@@ -747,8 +756,17 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
     fun updateHistoryEntry(id: String, updatedSegments: List<TranscriptSegment>) {
         viewModelScope.launch(Dispatchers.IO) {
             TranscriptHistory.updateEntry(ctx, id, updatedSegments)
+            val refreshed = if (_openedHistoryEntry.value?.id == id) {
+                TranscriptHistory.loadEntry(ctx, id)
+            } else {
+                null
+            }
             historyCache = null
             withContext(Dispatchers.Main) {
+                if (_openedHistoryEntry.value?.id == id && refreshed != null) {
+                    _openedHistoryEntry.value = refreshed
+                }
+                refreshActiveHistorySearch()
                 push()
             }
         }
@@ -757,8 +775,16 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
     fun updateHistoryEntryColorize(id: String, colorize: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             TranscriptHistory.updateColorize(ctx, id, colorize)
+            val refreshed = if (_openedHistoryEntry.value?.id == id) {
+                TranscriptHistory.loadEntry(ctx, id)
+            } else {
+                null
+            }
             historyCache = null
             withContext(Dispatchers.Main) {
+                if (_openedHistoryEntry.value?.id == id && refreshed != null) {
+                    _openedHistoryEntry.value = refreshed
+                }
                 push()
             }
         }
@@ -798,10 +824,161 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
         TranscriptionRun.dismiss(ctx)
     }
 
-    private var historyCache: List<TranscriptHistory.Entry>? = null
+    private var historyCache: List<TranscriptHistory.Summary>? = null
 
-    private fun history(): List<TranscriptHistory.Entry> =
-        historyCache ?: TranscriptHistory.load(ctx).also { historyCache = it }
+    private fun history(): List<TranscriptHistory.Summary> =
+        historyCache ?: TranscriptHistory.loadSummaries(ctx).also { historyCache = it }
+
+    private val _openedHistoryEntry = MutableStateFlow<TranscriptHistory.Entry?>(null)
+    val openedHistoryEntry: StateFlow<TranscriptHistory.Entry?> = _openedHistoryEntry
+
+    private val _historySearchQuery = MutableStateFlow("")
+    val historySearchQuery: StateFlow<String> = _historySearchQuery
+
+    private val _historySearchResults = MutableStateFlow<List<TranscriptHistory.SearchMatch>?>(null)
+    val historySearchResults: StateFlow<List<TranscriptHistory.SearchMatch>?> = _historySearchResults
+
+    private val _historySearchBusy = MutableStateFlow(false)
+    val historySearchBusy: StateFlow<Boolean> = _historySearchBusy
+
+    private var historySearchJob: Job? = null
+
+    fun openHistoryEntry(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val loaded = TranscriptHistory.loadEntry(ctx, id)
+            withContext(Dispatchers.Main) {
+                _openedHistoryEntry.value = loaded
+            }
+        }
+    }
+
+    fun closeHistoryEntry() {
+        _openedHistoryEntry.value = null
+    }
+
+    fun searchHistory(query: String) {
+        _historySearchQuery.value = query
+        historySearchJob?.cancel()
+        if (query.isBlank()) {
+            _historySearchResults.value = null
+            _historySearchBusy.value = false
+            return
+        }
+        _historySearchBusy.value = true
+        historySearchJob = viewModelScope.launch {
+            delay(150L)
+            val summaries = withContext(Dispatchers.IO) { history() }
+            val matches = withContext(Dispatchers.IO) {
+                TranscriptHistory.searchSummaries(ctx, summaries, query)
+            }
+            if (isActive) {
+                _historySearchResults.value = matches
+                _historySearchBusy.value = false
+            }
+        }
+    }
+
+    private fun refreshActiveHistorySearch() {
+        val currentQuery = _historySearchQuery.value
+        if (currentQuery.isNotBlank()) {
+            searchHistory(currentQuery)
+        }
+    }
+
+    fun loadEntriesForShare(ids: Set<String>, onLoaded: (String) -> Unit) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val orderedIds = history().map { it.id }.filter { it in ids }
+            val parts = ArrayList<String>(orderedIds.size)
+            for (id in orderedIds) {
+                val entry = TranscriptHistory.loadEntry(ctx, id) ?: continue
+                parts.add("--- ${entry.fileName} ---\n\n${entry.text}")
+            }
+            if (parts.isNotEmpty()) {
+                val combined = parts.joinToString("\n\n" + "=".repeat(40) + "\n\n")
+                withContext(Dispatchers.Main) {
+                    onLoaded(combined)
+                }
+            }
+        }
+    }
+
+    fun exportHistoryEntriesToZip(ids: Set<String>, uri: Uri) {
+        if (ids.isEmpty()) return
+        val format = TranscriptFormat.fromString(ModelManager.defaultExportFormat(ctx))
+        val wordThreshold = ModelManager.paragraphWordThreshold(ctx)
+        val colorSpeakers = ModelManager.colorizeSpeakerLabels(ctx)
+        viewModelScope.launch(Dispatchers.IO) {
+            AudioDecoder.cleanStaleTempFiles(ctx.cacheDir)
+            var exportedCount = 0
+            val ok = try {
+                val orderedIds = history().map { it.id }.filter { it in ids }
+                val usedNames = HashSet<String>()
+                val outStream = ctx.contentResolver.openOutputStream(uri, "w")
+                    ?: throw RuntimeException("Can't open $uri")
+                java.util.zip.ZipOutputStream(outStream.buffered()).use { zip ->
+                    for (id in orderedIds) {
+                        val entry = TranscriptHistory.loadEntry(ctx, id) ?: continue
+                        val zipEntryName = uniqueZipEntryName(entry.fileName, format.extension, usedNames)
+                        zip.putNextEntry(java.util.zip.ZipEntry(zipEntryName))
+                        if (format == TranscriptFormat.DOCX) {
+                            val tempFile = File.createTempFile("temp_zip_export_", ".docx", ctx.cacheDir)
+                            try {
+                                DocxExporter.exportToDocx(
+                                    tempFile,
+                                    entry.fileName,
+                                    entry.segments,
+                                    wordThreshold,
+                                    showTimestamps = true,
+                                    showSpeakers = true,
+                                    colorSpeakers = entry.colorizeSpeakerLabels ?: colorSpeakers
+                                )
+                                tempFile.inputStream().use { input -> input.copyTo(zip) }
+                            } finally {
+                                tempFile.delete()
+                            }
+                        } else {
+                            val text = if (entry.segments.isNotEmpty()) {
+                                entry.segments.format(format, wordThreshold, showTimestamps = true, showSpeakers = true)
+                            } else {
+                                entry.text
+                            }
+                            zip.write(text.toByteArray(Charsets.UTF_8))
+                        }
+                        zip.closeEntry()
+                        exportedCount++
+                    }
+                }
+                exportedCount > 0
+            } catch (e: Throwable) {
+                android.util.Log.e("ScribViewModel", "Batch zip export failed", e)
+                false
+            }
+            withContext(Dispatchers.Main) {
+                val msg = if (ok) {
+                    "Exported $exportedCount transcript${if (exportedCount == 1) "" else "s"}."
+                } else {
+                    str(R.string.transcript_save_failed)
+                }
+                Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun uniqueZipEntryName(rawName: String, extension: String, usedNames: MutableSet<String>): String {
+        val base = rawName.trim()
+            .replace(Regex("""[\\/:*?"<>|]+"""), "_")
+            .ifBlank { "transcript" }
+        val ext = if (extension.startsWith(".")) extension else ".$extension"
+        val cleanBase = if (base.endsWith(ext, ignoreCase = true)) base.dropLast(ext.length) else base
+        var candidate = "$cleanBase$ext"
+        var index = 2
+        while (!usedNames.add(candidate.lowercase(Locale.ROOT))) {
+            candidate = "$cleanBase ($index)$ext"
+            index++
+        }
+        return candidate
+    }
 
     fun saveTranscriptToHistory() {
         val transcript = transcription.value ?: return
@@ -812,6 +989,7 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
             TranscriptionRun.setHistoryId(savedEntry.id)
             historyCache = null
             withContext(Dispatchers.Main) {
+                refreshActiveHistorySearch()
                 toast(R.string.history_saved)
                 push()
             }
@@ -819,30 +997,51 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteHistoryEntry(id: String) {
+        if (_openedHistoryEntry.value?.id == id) {
+            _openedHistoryEntry.value = null
+        }
         TranscriptHistory.delete(ctx, id)
         historyCache = null
+        refreshActiveHistorySearch()
         push()
     }
 
     fun deleteHistoryEntries(ids: Set<String>) {
+        if (_openedHistoryEntry.value?.id in ids) {
+            _openedHistoryEntry.value = null
+        }
         viewModelScope.launch(Dispatchers.IO) {
             ids.forEach { TranscriptHistory.delete(ctx, it) }
             historyCache = null
-            push()
+            withContext(Dispatchers.Main) {
+                refreshActiveHistorySearch()
+                push()
+            }
         }
     }
 
     fun renameHistoryEntry(id: String, newName: String) {
         viewModelScope.launch(Dispatchers.IO) {
             TranscriptHistory.renameEntry(ctx, id, newName)
+            val refreshed = if (_openedHistoryEntry.value?.id == id) {
+                TranscriptHistory.loadEntry(ctx, id)
+            } else {
+                null
+            }
             historyCache = null
-            push()
+            withContext(Dispatchers.Main) {
+                if (_openedHistoryEntry.value?.id == id && refreshed != null) {
+                    _openedHistoryEntry.value = refreshed
+                }
+                refreshActiveHistorySearch()
+                push()
+            }
         }
     }
 
     fun saveHistoryEntryToFile(id: String, uri: Uri) {
-        val text = history().firstOrNull { it.id == id }?.text ?: return
         viewModelScope.launch(Dispatchers.IO) {
+            val text = TranscriptHistory.loadEntry(ctx, id)?.text ?: return@launch
             val ok = try {
                 writeText(uri, text, "wt")
                 true

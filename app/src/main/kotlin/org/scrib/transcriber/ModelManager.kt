@@ -7,6 +7,7 @@ import android.provider.DocumentsContract
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 object ModelManager {
 
@@ -285,7 +286,7 @@ object ModelManager {
         if (valid(dest)) {
             return dest
         }
-        downloadUrl(model.url, dest, onProgress, isCancelled)
+        downloadUrl(model.url, dest, onProgress, isCancelled, expectedSha256 = model.sha256)
         if (activeFileName(context) == null) {
             setActive(context, model.fileName)
         }
@@ -423,7 +424,7 @@ object ModelManager {
         if (valid(dest, MIN_VALID_VAD_SIZE)) {
             return dest
         }
-        downloadUrl(ModelCatalog.SHERPA_VAD_URL, dest, onProgress, isCancelled, MIN_VALID_VAD_SIZE)
+        downloadUrl(ModelCatalog.SHERPA_VAD_URL, dest, onProgress, isCancelled, MIN_VALID_VAD_SIZE, ModelCatalog.SHERPA_VAD_SHA256)
         return dest
     }
 
@@ -437,7 +438,7 @@ object ModelManager {
         if (valid(dest, MIN_VALID_VAD_SIZE)) {
             return dest
         }
-        downloadUrl(ModelCatalog.VAD_URL, dest, onProgress, isCancelled, MIN_VALID_VAD_SIZE)
+        downloadUrl(ModelCatalog.VAD_URL, dest, onProgress, isCancelled, MIN_VALID_VAD_SIZE, ModelCatalog.VAD_SHA256)
         return dest
     }
 
@@ -446,11 +447,13 @@ object ModelManager {
         dest: File,
         onProgress: (Long, Long) -> Unit,
         isCancelled: () -> Boolean,
-        minSize: Long = MIN_VALID_SIZE
+        minSize: Long = MIN_VALID_SIZE,
+        expectedSha256: String? = null
     ) {
         dest.parentFile?.mkdirs()
         val temp = File(dest.absolutePath + ".part")
         temp.delete()
+        val digest = if (!expectedSha256.isNullOrBlank()) MessageDigest.getInstance("SHA-256") else null
         val connection = URL(url).openConnection() as HttpURLConnection
         connection.connectTimeout = 15000
         connection.readTimeout = 60000
@@ -470,6 +473,7 @@ object ModelManager {
                             break
                         }
                         output.write(buffer, 0, read)
+                        digest?.update(buffer, 0, read)
                         downloaded += read
                         onProgress(downloaded, total)
                     }
@@ -484,6 +488,13 @@ object ModelManager {
         if (temp.length() <= minSize) {
             temp.delete()
             throw RuntimeException("Downloaded file is too small")
+        }
+        if (digest != null) {
+            val actualHex = DownloadIntegrity.toHex(digest.digest())
+            if (!DownloadIntegrity.verifySha256(actualHex, expectedSha256)) {
+                temp.delete()
+                throw SecurityException("Checksum verification failed for ${dest.name}")
+            }
         }
         if (dest.exists()) {
             dest.delete()
@@ -537,6 +548,14 @@ object ModelManager {
     private const val KEY_DEFAULT_FORMAT = "defaultExportFormat"
     private const val KEY_ENABLED_FORMATS = "enabledExportFormats"
     private const val KEY_COLORIZE_SPEAKER_LABELS = "colorizeSpeakerLabels"
+    private const val KEY_ALLOW_EXTERNAL_SERVICE = "allowExternalService"
+
+    fun allowExternalService(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ALLOW_EXTERNAL_SERVICE, false)
+
+    fun setAllowExternalService(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ALLOW_EXTERNAL_SERVICE, enabled).apply()
+    }
 
     fun colorizeSpeakerLabels(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_COLORIZE_SPEAKER_LABELS, false)

@@ -39,6 +39,10 @@ class MainActivity : ComponentActivity() {
             val state by vm.state.collectAsState()
             val recording by vm.recording.collectAsState()
             val transcription by vm.transcription.collectAsState()
+            val openedHistoryEntry by vm.openedHistoryEntry.collectAsState()
+            val historySearchQuery by vm.historySearchQuery.collectAsState()
+            val historySearchResults by vm.historySearchResults.collectAsState()
+            val historySearchBusy by vm.historySearchBusy.collectAsState()
 
             LaunchedEffect(recording) {
                 if (recording != null) {
@@ -111,6 +115,7 @@ class MainActivity : ComponentActivity() {
                         onToggleTimestamps = vm::toggleTimestamps,
                         onToggleSpeakers = vm::toggleSpeakers,
                         onColorizeSpeakerLabelsChange = vm::setColorizeSpeakerLabels,
+                        onAllowExternalServiceChange = vm::setAllowExternalService,
                         onToggleColorizeSpeakers = vm::toggleTranscriptColorizeSpeakers,
                         onImportSherpa = vm::importSherpa,
                         sherpaPlugin = SherpaPlugins.plugin,
@@ -146,6 +151,24 @@ class MainActivity : ComponentActivity() {
                         },
                         onUpdateHistoryEntry = vm::updateHistoryEntry,
                         onUpdateHistoryColorize = vm::updateHistoryEntryColorize,
+                        openedHistoryEntry = openedHistoryEntry,
+                        onOpenHistoryEntry = vm::openHistoryEntry,
+                        onCloseHistoryEntry = vm::closeHistoryEntry,
+                        historySearchQuery = historySearchQuery,
+                        historySearchResults = historySearchResults,
+                        historySearchBusy = historySearchBusy,
+                        onHistorySearchQueryChange = vm::searchHistory,
+                        onShareHistoryEntries = { ids ->
+                            vm.loadEntriesForShare(ids) { shareText ->
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "Transcripts (${ids.size})")
+                                    putExtra(Intent.EXTRA_TEXT, shareText)
+                                }
+                                startActivity(Intent.createChooser(sendIntent, "Share Transcripts"))
+                            }
+                        },
+                        onExportHistoryZip = vm::exportHistoryEntriesToZip,
                         onTogglePinned = vm::togglePinned,
                         batchState = BatchQueueManager.state.collectAsState().value,
                         onPickBatchFiles = { batchPicker.launch(arrayOf("audio/*", "video/*", "application/ogg", "application/opus", "application/octet-stream")) },
