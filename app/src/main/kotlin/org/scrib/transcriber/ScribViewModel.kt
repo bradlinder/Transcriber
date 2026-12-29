@@ -66,7 +66,7 @@ data class TranscriberUiState(
 
 // A take in progress: how long it has been running and the recent microphone levels the meter
 // draws, newest last.
-data class RecordingUi(val elapsedMs: Long, val levels: List<Float>)
+data class RecordingUi(val elapsedMs: Long, val levels: List<Float>, val isPaused: Boolean = false)
 
 data class TranscribeUi(
     val fileName: String,
@@ -862,6 +862,7 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private val recorder = VoiceRecorder(ctx)
+    private val recordingTimer = RecordingTimer { SystemClock.elapsedRealtime() }
 
     private val _recording = MutableStateFlow<RecordingUi?>(null)
     val recording: StateFlow<RecordingUi?> = _recording
@@ -881,19 +882,48 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
             toast(R.string.record_failed); return
         }
         recordFile = file
-        _recording.value = RecordingUi(0, emptyList())
-        val startedAt = SystemClock.elapsedRealtime()
+        recordingTimer.start()
+        _recording.value = RecordingUi(0L, emptyList(), isPaused = false)
         recordJob = viewModelScope.launch {
             while (true) {
                 delay(LEVEL_INTERVAL_MS)
-                val level = recorder.level()
                 val current = _recording.value ?: break
+                if (current.isPaused) continue
+                val level = recorder.level()
                 _recording.value = current.copy(
-                    elapsedMs = SystemClock.elapsedRealtime() - startedAt,
+                    elapsedMs = recordingTimer.elapsedMs(),
                     levels = (current.levels + level).takeLast(LEVEL_HISTORY)
                 )
             }
         }
+    }
+
+    fun pauseRecording() {
+        val current = _recording.value ?: return
+        if (current.isPaused) return
+        if (!recorder.pause()) {
+            toast(R.string.record_pause_failed)
+            return
+        }
+        recordingTimer.pause()
+        _recording.value = current.copy(
+            elapsedMs = recordingTimer.elapsedMs(),
+            isPaused = true
+        )
+    }
+
+    fun resumeRecording() {
+        val current = _recording.value ?: return
+        if (!current.isPaused) return
+        if (!recorder.resume()) {
+            toast(R.string.record_resume_failed)
+            return
+        }
+        recordingTimer.resume()
+        _recording.value = current.copy(
+            elapsedMs = recordingTimer.elapsedMs(),
+            isPaused = false
+        )
     }
 
     // Stopping hands the take straight to transcription — that is the only reason it was recorded.
@@ -915,6 +945,7 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
     private fun endRecording(): File? {
         recordJob?.cancel()
         recordJob = null
+        recordingTimer.reset()
         _recording.value = null
         val file = recordFile
         recordFile = null

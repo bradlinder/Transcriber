@@ -45,7 +45,34 @@ class TranscriptionForegroundService : Service() {
         }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_NOT_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_CANCEL) {
+            cancelActiveRun()
+            releaseWakeLock()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        android.util.Log.w(
+            TAG,
+            "Foreground service timeout reached (fgsType=$fgsType); cancelling active run and stopping service."
+        )
+        cancelActiveRun()
+        releaseWakeLock()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+    }
+
+    private fun cancelActiveRun() {
+        if (BenchmarkBatchGate.isActive) {
+            BenchmarkRunner.cancel()
+        } else {
+            TranscriptionRun.cancel(applicationContext)
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -92,12 +119,24 @@ class TranscriptionForegroundService : Service() {
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val cancelIntent = PendingIntent.getService(
+            this,
+            CANCEL_REQUEST_CODE,
+            Intent(this, TranscriptionForegroundService::class.java).setAction(ACTION_CANCEL),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val cancelAction = Notification.Action.Builder(
+            null,
+            getString(R.string.action_cancel),
+            cancelIntent
+        ).build()
         val percent = state?.percent ?: -1
         val builder = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle(state?.fileName ?: getString(R.string.notif_transcribing))
             .setContentText(progressLine(state))
             .setSmallIcon(R.drawable.ic_tab_graphic_eq)
             .setContentIntent(open)
+            .addAction(cancelAction)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
         // Nothing to measure until whisper starts reporting — decoding comes first.
@@ -130,9 +169,12 @@ class TranscriptionForegroundService : Service() {
         getSystemService(NotificationManager::class.java)
 
     companion object {
+        private const val TAG = "TranscriptionFGS"
         private const val CHANNEL_ID = "transcription"
         private const val NOTIFICATION_ID = 1
+        private const val CANCEL_REQUEST_CODE = 1
         private const val WAKE_LOCK_TIMEOUT_MS = 4 * 60 * 60 * 1000L
+        const val ACTION_CANCEL = "org.scrib.transcriber.action.CANCEL_TRANSCRIPTION"
 
         fun start(context: Context) {
             val intent = Intent(context, TranscriptionForegroundService::class.java)

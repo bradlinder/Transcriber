@@ -5,10 +5,10 @@ Transcriber is an offline-first, privacy-focused Android application designed fo
 
 ---
 
-## 2. Current Release (`v0.86`)
+## 2. Current Release (`v0.87`)
 - **Native C++ & ONNX Engines:** On-device ASR via `transcribe.cpp` / `whisper.cpp` / `ggml` (plus optional `sherpa-onnx` in `max` builds) and speaker diarization via WeSpeaker CAM++ ONNX.
 - **Readable Transcript Formatting:** Sentence-boundary paragraph breaking (configurable 20–200 word threshold), `[MM:SS]` / `[HH:MM:SS]` time markers, optional accessible speaker colorization, and OpenXML `.docx` export alongside `.txt`, `.srt`, `.vtt`, and `.lrc`.
-- **Completed Release History:** All completed milestones (Priorities 1–61, 65–66) have been archived in [`CHANGELOG.md`](CHANGELOG.md).
+- **Completed Release History:** All completed milestones (Priorities 1–63, 65–66) have been archived in [`CHANGELOG.md`](CHANGELOG.md).
 
 ---
 
@@ -46,12 +46,7 @@ Run one of the commands below in your local repo root on your PC to copy the Bas
 ## 4. Upcoming Improvements Backlog (Ranked by Benefit vs. Risk)
 
 ### Phase 1: Quick Wins (High Immediate Value, Minimal Risk)
-- [ ] **Priority 62 — Android 15 Foreground Service Timeout & Notification Cancel** `[Antigravity Recommended]`
-  - Implement `onTimeout()` in `TranscriptionForegroundService` and add a Cancel action directly in the progress notification.
-  - *Environment note:* Requires testing real foreground notification actions and Android 14/15 service lifecycle behavior on a device or emulator.
-- [ ] **Priority 63 — Voice Recorder Pause/Resume** `[Antigravity Recommended]`
-  - Add native `MediaRecorder.pause()` / `resume()` controls to the built-in recorder screen.
-  - *Environment note:* Requires real microphone hardware testing to verify paused/resumed AAC output and elapsed timer state.
+- *(No active Phase 1 items — Priorities 62–63 shipped in `v0.87`.)*
 
 ### Phase 2: Core Accuracy, Speed & Hardening
 - [ ] **Priority 64 — Diarization ONNX Caching & Adaptive Threading** `[AI Studio OK (verify in CI/device)]`

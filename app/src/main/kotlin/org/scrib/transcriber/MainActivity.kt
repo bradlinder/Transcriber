@@ -118,6 +118,8 @@ class MainActivity : ComponentActivity() {
                         onEndpointChanged = vm::refresh,
                         recording = recording,
                         onStartRecording = vm::startRecording,
+                        onPauseRecording = vm::pauseRecording,
+                        onResumeRecording = vm::resumeRecording,
                         onStopRecording = vm::stopRecording,
                         onCancelRecording = vm::cancelRecording,
                         transcription = transcription,

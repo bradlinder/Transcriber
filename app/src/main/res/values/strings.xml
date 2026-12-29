@@ -77,6 +77,11 @@
     <string name="notif_channel_transcription">Transcription</string>
     <string name="notif_transcribing">Transcribing</string>
     <string name="recording">Recording</string>
+    <string name="recording_paused">Recording paused</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_resume">Resume</string>
+    <string name="record_pause_failed">Couldn\'t pause recording.</string>
+    <string name="record_resume_failed">Couldn\'t resume recording.</string>
     <string name="record_hint">Speak into the microphone. The recording is transcribed on this phone and then discarded.</string>
     <string name="record_hint_remote">Speak into the microphone. The recording is uploaded to %1$s, transcribed there, and then discarded.</string>
     <string name="record_name">Recording %1$s</string>

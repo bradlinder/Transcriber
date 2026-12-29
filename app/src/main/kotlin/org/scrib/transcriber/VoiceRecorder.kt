@@ -11,6 +11,8 @@ import java.io.File
 class VoiceRecorder(private val context: Context) {
 
     private var recorder: MediaRecorder? = null
+    private var paused: Boolean = false
+    val isPaused: Boolean get() = paused
 
     fun start(output: File) {
         val fresh = newRecorder()
@@ -29,10 +31,36 @@ class VoiceRecorder(private val context: Context) {
             throw e
         }
         recorder = fresh
+        paused = false
+    }
+
+    fun pause(): Boolean {
+        val current = recorder ?: return false
+        if (paused) return true
+        return try {
+            current.pause()
+            paused = true
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun resume(): Boolean {
+        val current = recorder ?: return false
+        if (!paused) return true
+        return try {
+            current.resume()
+            paused = false
+            true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     // Loudest sample since the previous call, 0..1 — the level meter's only input.
     fun level(): Float {
+        if (paused) return 0f
         val current = recorder ?: return 0f
         return try {
             (current.maxAmplitude / MAX_AMPLITUDE).coerceIn(0f, 1f)
@@ -46,6 +74,7 @@ class VoiceRecorder(private val context: Context) {
     fun stop(): Boolean {
         val current = recorder ?: return false
         recorder = null
+        paused = false
         return try {
             current.stop()
             true
@@ -68,5 +97,37 @@ class VoiceRecorder(private val context: Context) {
         const val SAMPLE_RATE = 16000
         const val BIT_RATE = 64000
         const val MAX_AMPLITUDE = 32767f
+    }
+}
+
+internal class RecordingTimer(private val nowMs: () -> Long) {
+    private var accumulatedMs: Long = 0L
+    private var segmentStartedAtMs: Long? = null
+
+    val isPaused: Boolean get() = segmentStartedAtMs == null
+
+    fun start() {
+        accumulatedMs = 0L
+        segmentStartedAtMs = nowMs()
+    }
+
+    fun pause() {
+        val started = segmentStartedAtMs ?: return
+        accumulatedMs += (nowMs() - started).coerceAtLeast(0L)
+        segmentStartedAtMs = null
+    }
+
+    fun resume() {
+        if (segmentStartedAtMs == null) {
+            segmentStartedAtMs = nowMs()
+        }
+    }
+
+    fun elapsedMs(): Long =
+        accumulatedMs + (segmentStartedAtMs?.let { (nowMs() - it).coerceAtLeast(0L) } ?: 0L)
+
+    fun reset() {
+        accumulatedMs = 0L
+        segmentStartedAtMs = null
     }
 }

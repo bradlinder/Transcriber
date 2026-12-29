@@ -4,6 +4,10 @@ Completed releases and historical roadmap milestones moved from `roadmap.md` to 
 
 ---
 
+## v0.87 — Android 15 Foreground Service Timeout, Notification Cancel & Voice Recorder Pause/Resume (Priorities 62–63)
+- **Android 15 Foreground Service Timeout & Notification Cancel (Priority 62):** Implemented `Service.onTimeout(startId, fgsType)` in `TranscriptionForegroundService` to cancel the active transcription or benchmark run, release the wake lock, remove the foreground notification, and stop cleanly. Added a `Cancel` action button to the progress notification backed by `PendingIntent.getService` (`ACTION_CANCEL`).
+- **Voice Recorder Pause/Resume (Priority 63):** Added native `MediaRecorder.pause()` / `resume()` support to `VoiceRecorder` along with a monotonic `RecordingTimer` accumulator so elapsed recording time stays frozen while paused and resumes cleanly across multiple cycles. Extracted `RecordingDialog` into its own focused `RecordingDialog.kt` file (`GEMINI.md` Rule 8) with Pause/Resume controls and dimmed paused state, and added JVM unit tests in `VoiceRecorderTimerTest.kt`.
+
 ## v0.86 — GitHub Actions APK Signing Validation & 16 KB Page-Alignment Verification
 - **CI Signing & Alignment Hardening:** Updated `.github/workflows/build-apk.yml` and `.github/workflows/release.yml` to strip whitespace when decoding `SIGNING_KEYSTORE_B64`, validate the keystore with `keytool -list` before building, reject any `*-unsigned.apk`, run `apksigner verify --verbose --print-certs` and `zipalign -c -P 16 4` on every APK before publishing, and flag ephemeral CI keys clearly in GitHub Release notes.
 - **Flexible Keystore Credentials:** Updated `app/build.gradle` `signingConfigs.release` to read optional `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD` environment variables while preserving local `scrib_release` / `scrib_release_pass` defaults and F-Droid unsigned fallback.
