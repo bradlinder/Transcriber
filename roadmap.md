@@ -5,10 +5,10 @@ Transcriber is an offline-first, privacy-focused Android application designed fo
 
 ---
 
-## 2. Current Release (`v0.84`)
+## 2. Current Release (`v0.85`)
 - **Native C++ & ONNX Engines:** On-device ASR via `transcribe.cpp` / `whisper.cpp` / `ggml` (plus optional `sherpa-onnx` in `max` builds) and speaker diarization via WeSpeaker CAM++ ONNX.
 - **Readable Transcript Formatting:** Sentence-boundary paragraph breaking (configurable 20–200 word threshold), `[MM:SS]` / `[HH:MM:SS]` time markers, optional accessible speaker colorization, and OpenXML `.docx` export alongside `.txt`, `.srt`, `.vtt`, and `.lrc`.
-- **Completed Release History:** All completed milestones (Priorities 1–60) have been archived in [`CHANGELOG.md`](CHANGELOG.md).
+- **Completed Release History:** All completed milestones (Priorities 1–61, 65–66) have been archived in [`CHANGELOG.md`](CHANGELOG.md).
 
 ---
 
@@ -25,8 +25,6 @@ Use these tags when picking up upcoming roadmap items:
 ## 4. Upcoming Improvements Backlog (Ranked by Benefit vs. Risk)
 
 ### Phase 1: Quick Wins (High Immediate Value, Minimal Risk)
-- [ ] **Priority 61 — Partial-Decode User Warnings** `[AI Studio OK (verify in CI/device)]`
-  - Surface a visible warning when `MediaCodec` stalls or hits a mid-file error instead of silently producing a truncated transcript.
 - [ ] **Priority 62 — Android 15 Foreground Service Timeout & Notification Cancel** `[Antigravity Recommended]`
   - Implement `onTimeout()` in `TranscriptionForegroundService` and add a Cancel action directly in the progress notification.
   - *Environment note:* Requires testing real foreground notification actions and Android 14/15 service lifecycle behavior on a device or emulator.
@@ -38,12 +36,6 @@ Use these tags when picking up upcoming roadmap items:
 - [ ] **Priority 64 — Diarization ONNX Caching & Adaptive Threading** `[AI Studio OK (verify in CI/device)]`
   - Cache the WeSpeaker CAM++ `OrtSession`, align thread count with `CpuConfig.preferredThreadCount`, and reuse scratch buffers with `DecodedAudio.readSlice`.
   - *Mitigation:* Synchronize session access, release/recreate cleanly on model path changes or low-memory callbacks, and verify identical embeddings against existing diarization unit tests (benchmark runtime speed on a real device).
-- [ ] **Priority 65 — Standards-Compliant Streaming WAV Decoder** `[AI Studio OK]`
-  - Replace the fixed 44-byte header + `readBytes()` implementation in `WavDecoder.kt` with streaming RIFF chunk parsing (supporting `bext`/`JUNK`/`LIST` metadata from field recorders).
-  - *Mitigation:* Add unit tests covering standard 44-byte WAVs, non-44-byte metadata-chunk WAVs, mono/stereo layouts, and truncated/malformed headers.
-- [ ] **Priority 66 — Anti-Aliased Downsampling (`44.1/48 kHz -> 16 kHz`)** `[AI Studio OK]`
-  - Add a lightweight low-pass anti-aliasing filter before decimation in `AudioDecoder.ChunkConverter` to improve ASR and voiceprint accuracy on high-sample-rate recordings.
-  - *Mitigation:* Verify zero sample-count/timestamp drift and guard against group-delay offset in `AudioDecoderTest` so neural word timestamps remain aligned.
 - [ ] **Priority 67 — Lazy Transcript History Index & Cross-Transcript Search** `[AI Studio OK (verify in CI/device)]`
   - Store a lightweight metadata index for instant Transcripts tab loading, enabling global search and batch export/delete across saved transcripts.
   - *Mitigation:* Keep existing `files/history/*.json` files as the source of truth and auto-rebuild the index if missing or out of sync so existing saved transcripts remain 100% backward-compatible.

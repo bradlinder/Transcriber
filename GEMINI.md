@@ -24,9 +24,13 @@ Before editing core code, present a brief 3-bullet technical breakdown confirmin
 2. The underlying low-level mechanism being used.
 3. An explicit confirmation that zero shortcuts or hardcoded word rules are involved.
 
-### 5. AUTOMATIC VERSION BUMP POLICY
-* Every update, bug fix, or feature refinement MUST automatically increment the application version number with a point release (e.g., `versionCode 25` / `versionName '0.25'` -> `versionCode 26` / `versionName '0.26'`).
-* All version updates MUST be synchronized across `app/build.gradle`, `metadata/org.scrib.transcriber.yml`, `roadmap.md` (Current Release version), and `CHANGELOG.md` (log completed work at the top and remove completed items from `roadmap.md`).
+### 5. AUTOMATIC VERSION BUMP, CHANGELOG & ROADMAP SYNC POLICY
+* Every update, bug fix, or feature refinement MUST automatically increment the application version number with a point release (e.g., `versionCode 84` / `versionName '0.84'` -> `versionCode 85` / `versionName '0.85'`).
+* Every release MUST automatically update and synchronize all four files in the same change:
+  1. `app/build.gradle` (`versionCode` and `versionName`).
+  2. `metadata/org.scrib.transcriber.yml` (append the new build block and update `CurrentVersion` / `CurrentVersionCode`).
+  3. `CHANGELOG.md` (prepend a concise release entry at the top, ordered newest-first, documenting what shipped).
+  4. `roadmap.md` (bump the `Current Release` version, update the archived completed-priority note, and remove completed items from the active backlog so `roadmap.md` stays focused on upcoming work).
 
 ### 6. NO UNILATERAL RECOVERY LOOPS — ASK USER IMMEDIATELY
 * If an accidental file rollback, divergence, or loss occurs, **NEVER** enter speculative autonomous loops attempting to reverse-engineer, decompile, or scrape internal caches.

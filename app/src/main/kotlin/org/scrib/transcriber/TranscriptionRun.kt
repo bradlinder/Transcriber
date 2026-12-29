@@ -170,6 +170,9 @@ object TranscriptionRun {
                     throw DecodeException(e.message ?: "Cannot decode audio")
                 }
                 val localDecodeMs = SystemClock.elapsedRealtime() - decodeStartedAt
+                if (audio.decodeWarning != null) {
+                    _state.update { it?.copy(warning = audio.decodeWarning) }
+                }
 
                 val rawSegments = TranscriptionEngine.get(app).transcribeDecodedToSegments(
                     audio, "", cancellation,

@@ -84,7 +84,8 @@ data class TranscribeUi(
     val showTimestamps: Boolean = true,
     val showSpeakers: Boolean = true,
     val colorizeSpeakerLabels: Boolean = false,
-    val historyId: String? = null
+    val historyId: String? = null,
+    val warning: String? = null
 ) {
     val formatted: String get() = if (segments.isEmpty()) text else segments.format(format, wordThreshold, showTimestamps, showSpeakers)
 }
@@ -485,7 +486,8 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
                     metrics = TranscriptionMetrics(),
                     segments = emptyList(),
                     format = TranscriptFormat.fromString(ModelManager.defaultExportFormat(ctx)),
-                    percent = 100
+                    percent = 100,
+                    warning = decodedAudio.decodeWarning
                 )
             }
 
@@ -508,6 +510,7 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
                 text = formatted,
                 running = false,
                 error = null,
+                warning = decodedAudio.decodeWarning,
                 metrics = TranscriptionMetrics(),
                 segments = segments,
                 format = format,

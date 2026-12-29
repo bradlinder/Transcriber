@@ -19,6 +19,10 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 class LowStorageException(val requiredMb: Long, val availableMb: Long) :
     RuntimeException("Low storage space: $availableMb MB available, approximately $requiredMb MB required for decoding.")
@@ -29,10 +33,12 @@ class DecodedAudio(
     val chunkBuffers: List<ByteBuffer>,
     val sampleCount: Int,
     val tempFile: File? = null,
-    private val raf: RandomAccessFile? = null
+    private val raf: RandomAccessFile? = null,
+    val decodeWarning: String? = null
 ) : AutoCloseable {
     constructor(samples: ByteBuffer, sampleCount: Int) : this(listOf(samples), sampleCount)
     constructor(samples: ByteBuffer, sampleCount: Int, tempFile: File?, raf: RandomAccessFile?) : this(listOf(samples), sampleCount, tempFile, raf)
+    constructor(samples: ByteBuffer, sampleCount: Int, tempFile: File?, raf: RandomAccessFile?, decodeWarning: String?) : this(listOf(samples), sampleCount, tempFile, raf, decodeWarning)
 
     val samples: ByteBuffer
         get() {
@@ -241,6 +247,7 @@ object AudioDecoder {
             var finished = false
             val done = CountDownLatch(1)
             val lastActivity = AtomicLong(System.nanoTime())
+            val partialWarning = AtomicReference<String?>(null)
             val rate = intArrayOf(
                 if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else TARGET_RATE
             )
@@ -276,6 +283,10 @@ object AudioDecoder {
                     } catch (e: Exception) {
                         // Codec state can change under us; throwing here would kill the process.
                         Log.w(TAG, "Feeding the decoder failed", e)
+                        partialWarning.compareAndSet(
+                            null,
+                            "Audio stream ended early due to a read error; transcript may be incomplete."
+                        )
                         done.countDown()
                     }
                 }
@@ -317,6 +328,10 @@ object AudioDecoder {
                         // Running out of memory on a callback thread must not crash the process;
                         // keep whatever is already decoded.
                         Log.w(TAG, "PCM conversion failed", t)
+                        partialWarning.compareAndSet(
+                            null,
+                            "Audio decoding stopped early; transcript may be incomplete."
+                        )
                         done.countDown()
                     }
                 }
@@ -335,6 +350,10 @@ object AudioDecoder {
 
                 override fun onError(mc: MediaCodec, e: MediaCodec.CodecException) {
                     Log.w(TAG, "Codec error", e)
+                    partialWarning.compareAndSet(
+                        null,
+                        "Audio codec reported a mid-file error; transcript may be incomplete."
+                    )
                     done.countDown()
                 }
             }, handler)
@@ -350,6 +369,10 @@ object AudioDecoder {
                 }
                 if (System.nanoTime() - lastActivity.get() > STALL_TIMEOUT_NS) {
                     Log.w(TAG, "Decoder stalled, keeping the decoded part")
+                    partialWarning.compareAndSet(
+                        null,
+                        "Audio decoder stalled mid-file; only the decoded portion was transcribed."
+                    )
                     break
                 }
             }
@@ -357,9 +380,10 @@ object AudioDecoder {
             synchronized(lock) {
                 finished = true
                 converter?.flush()
+                val warning = if (cancellation?.isCancelled == true) null else partialWarning.get()
                 val result = when (sink) {
-                    is DiskSampleSink -> sink.result()
-                    is ChunkedSampleSink -> sink.result()
+                    is DiskSampleSink -> sink.result(warning)
+                    is ChunkedSampleSink -> sink.result(warning)
                     else -> throw IllegalStateException("Unsupported PCM sink type")
                 }
                 decodeSuccess = true
@@ -435,7 +459,7 @@ object AudioDecoder {
             totalSamples++
         }
 
-        fun result(): DecodedAudio {
+        fun result(decodeWarning: String? = null): DecodedAudio {
             if (bytePos > 0) {
                 outStream.write(byteBuffer, 0, bytePos)
                 bytePos = 0
@@ -447,7 +471,7 @@ object AudioDecoder {
             val channel = raf.channel
             val mmap = channel.map(FileChannel.MapMode.READ_ONLY, 0, tempFile.length())
             mmap.order(ByteOrder.nativeOrder())
-            return DecodedAudio(listOf(mmap), totalSamples, tempFile, raf)
+            return DecodedAudio(listOf(mmap), totalSamples, tempFile, raf, decodeWarning)
         }
 
         override fun close() {
@@ -466,6 +490,7 @@ object AudioDecoder {
         private var currentBuffer: ByteBuffer = allocateSamples(CHUNK_SIZE)
         private var currentFloats = currentBuffer.asFloatBuffer()
         private var totalSamples = 0
+        private var truncatedByMemory = false
 
         init {
             buffers.add(currentBuffer)
@@ -478,6 +503,7 @@ object AudioDecoder {
                     allocateSamples(CHUNK_SIZE)
                 } catch (e: OutOfMemoryError) {
                     Log.w(TAG, "Memory boundary reached at $totalSamples samples")
+                    truncatedByMemory = true
                     return
                 }
                 buffers.add(nextBuffer)
@@ -488,7 +514,7 @@ object AudioDecoder {
             totalSamples++
         }
 
-        fun result(): DecodedAudio {
+        fun result(decodeWarning: String? = null): DecodedAudio {
             val preparedBuffers = mutableListOf<ByteBuffer>()
             var remainingFloats = totalSamples
             for (buf in buffers) {
@@ -500,7 +526,12 @@ object AudioDecoder {
                 preparedBuffers.add(dup)
                 remainingFloats -= floatsInThisBuffer
             }
-            return DecodedAudio(preparedBuffers, totalSamples)
+            val effectiveWarning = decodeWarning ?: if (truncatedByMemory) {
+                "Device memory limit reached during decoding; transcript may be incomplete."
+            } else {
+                null
+            }
+            return DecodedAudio(preparedBuffers, totalSamples, decodeWarning = effectiveWarning)
         }
     }
 
@@ -525,8 +556,25 @@ object AudioDecoder {
 
         private val step = srcRate.toDouble() / TARGET_RATE
         private var hist = 0f
+        private var rawFrames = 0L
         private var frames = 0L
         private var emitted = 0L
+        private var flushed = false
+
+        // Symmetric linear-phase Blackman-windowed sinc low-pass FIR filter for anti-aliased
+        // downsampling when srcRate > 16 kHz. Group delay (halfTaps source samples) is compensated
+        // to exact 0.0 ms so output sample count and neural word timestamps never drift.
+        private val useAntiAlias = srcRate > TARGET_RATE
+        private val halfTaps = if (useAntiAlias) {
+            (6.0 * step).toInt().coerceIn(8, 32)
+        } else {
+            0
+        }
+        private val tapCount = if (useAntiAlias) 2 * halfTaps + 1 else 0
+        private val firCoeffs = if (useAntiAlias) buildLowPassKernel(srcRate, TARGET_RATE, halfTaps) else FloatArray(0)
+        private val firRing = if (useAntiAlias) FloatArray(tapCount) else FloatArray(0)
+        private var firWritePos = 0
+        private var firTotalPushed = 0L
 
         fun feed(bytes: ByteArray, length: Int) {
             var pos = 0
@@ -551,8 +599,15 @@ object AudioDecoder {
             }
         }
 
-        // Emits the tail samples whose interpolation window never completed. Safe to call twice.
+        // Emits the tail samples whose filter/interpolation window never completed. Safe to call twice.
         fun flush() {
+            if (flushed) return
+            flushed = true
+            if (useAntiAlias) {
+                while (frames < rawFrames) {
+                    pushFirSample(0f)
+                }
+            }
             val total = frames * TARGET_RATE / srcRate
             while (emitted < total) {
                 sink.add(hist)
@@ -560,15 +615,39 @@ object AudioDecoder {
             }
         }
 
-        // Downmixes one frame and emits every 16 kHz sample whose linear-interpolation window is
-        // now complete. Only the previous mono sample is needed as history: an output between
-        // source samples idx and idx+1 is emitted the moment idx+1 arrives.
+        // Downmixes one frame, runs anti-aliasing FIR filtering when downsampling, and emits
+        // every 16 kHz sample whose linear-interpolation window is now complete.
         private fun pushFrame(bytes: ByteArray, offset: Int) {
             var acc = 0f
             for (c in 0 until channels) {
                 acc += sampleAt(bytes, offset + c * bytesPerSample)
             }
-            val cur = acc / channels
+            val mono = acc / channels
+            rawFrames++
+            if (useAntiAlias) {
+                pushFirSample(mono)
+            } else {
+                pushFilteredMono(mono)
+            }
+        }
+
+        private fun pushFirSample(sample: Float) {
+            firRing[firWritePos] = sample
+            val newestIdx = firWritePos
+            firWritePos = if (firWritePos + 1 == tapCount) 0 else firWritePos + 1
+            firTotalPushed++
+            if (firTotalPushed > halfTaps) {
+                var sum = 0f
+                var ringIdx = newestIdx
+                for (j in 0 until tapCount) {
+                    sum += firCoeffs[j] * firRing[ringIdx]
+                    ringIdx = if (ringIdx == 0) tapCount - 1 else ringIdx - 1
+                }
+                pushFilteredMono(sum)
+            }
+        }
+
+        private fun pushFilteredMono(cur: Float) {
             while (true) {
                 val srcPos = emitted * step
                 val idx = srcPos.toLong()
@@ -581,6 +660,35 @@ object AudioDecoder {
             }
             hist = cur
             frames++
+        }
+
+        private fun buildLowPassKernel(srcRate: Int, targetRate: Int, halfTaps: Int): FloatArray {
+            val len = 2 * halfTaps + 1
+            val coeffs = FloatArray(len)
+            // Corner at 0.45 * targetRate (7.2 kHz for 16 kHz target) keeps 0-6.5 kHz speech
+            // passband intact while strongly attenuating aliasing energy above 8 kHz Nyquist.
+            val fc = 0.45 * targetRate.toDouble() / srcRate.toDouble()
+            var sum = 0.0
+            for (i in 0 until len) {
+                val n = i - halfTaps
+                val sinc = if (n == 0) {
+                    2.0 * fc
+                } else {
+                    sin(2.0 * PI * fc * n) / (PI * n)
+                }
+                val window = 0.42 - 0.5 * cos(2.0 * PI * i / (len - 1)) +
+                    0.08 * cos(4.0 * PI * i / (len - 1))
+                val v = sinc * window
+                coeffs[i] = v.toFloat()
+                sum += v
+            }
+            if (sum != 0.0) {
+                val inv = (1.0 / sum).toFloat()
+                for (i in 0 until len) {
+                    coeffs[i] *= inv
+                }
+            }
+            return coeffs
         }
 
         private fun sampleAt(bytes: ByteArray, offset: Int): Float {

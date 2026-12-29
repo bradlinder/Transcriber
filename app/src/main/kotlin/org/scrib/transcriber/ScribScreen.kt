@@ -2643,6 +2643,7 @@ private fun FullScreenTranscriptScreen(
     colorizeSpeakerLabels: Boolean = false,
     running: Boolean = false,
     error: String? = null,
+    warning: String? = null,
     metrics: TranscriptionMetrics? = null,
     progressPercent: Int = -1,
     etaMs: Long? = null,
@@ -3290,6 +3291,10 @@ private fun FullScreenTranscriptScreen(
                 )
             }
 
+            if (warning != null) {
+                DecodeWarningBanner(message = warning)
+            }
+
             if (running) {
                 Surface(
                     color = cs.primaryContainer,
@@ -3767,6 +3772,7 @@ private fun TranscriptionDialog(
         colorizeSpeakerLabels = t.colorizeSpeakerLabels,
         running = t.running,
         error = t.error,
+        warning = t.warning,
         metrics = t.metrics,
         progressPercent = t.percent,
         etaMs = t.etaMs,
