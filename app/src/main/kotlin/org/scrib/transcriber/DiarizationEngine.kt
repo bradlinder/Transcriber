@@ -41,6 +41,10 @@ object DiarizationEngine {
         }
     }
 
+    fun releaseCachedSession() {
+        DiarizationSessionCache.release()
+    }
+
     suspend fun diarize(
         context: Context,
         audio: DecodedAudio,
@@ -432,15 +436,22 @@ object DiarizationEngine {
         val totalSamples = audio.sampleCount
         val totalAudioMs = (totalSamples.toLong() * 1000L / sampleRate)
 
-        val env = OrtEnvironment.getEnvironment()
-        val opts = OrtSession.SessionOptions()
-        opts.setIntraOpNumThreads(2)
-        val session = env.createSession(modelPath, opts)
+        DiarizationSessionCache.registerMemoryCallbacks(context)
 
-        try {
+        return DiarizationSessionCache.withSession(modelPath) { session, env ->
             val primaryEmbeddings = mutableListOf<FloatArray>()
             val validPrimaryChunks = mutableListOf<TimedSentence>()
             val highpass = HighpassFilter85Hz()
+
+            var rawScratch = FloatArray(0)
+            var normScratch = FloatArray(0)
+            val subWindowScratch = FloatArray((1.5f * sampleRate).toInt().coerceAtLeast(FRAME_LEN))
+            fun ensureScratchCapacity(required: Int) {
+                if (rawScratch.size < required) {
+                    rawScratch = FloatArray(required)
+                    normScratch = FloatArray(required)
+                }
+            }
 
             val totalPrimary = primaryChunks.size
             for ((idx, chunk) in primaryChunks.withIndex()) {
@@ -449,15 +460,17 @@ object DiarizationEngine {
                 val length = endSample - startSample
                 if (length < FRAME_LEN) continue
 
-                // Zero-copy windowing directly from native direct byte buffers
-                val rawSlice = audio.getSlice(startSample, length)
+                // Reuse scratch buffers via DecodedAudio.readSlice to avoid per-chunk heap churn
+                ensureScratchCapacity(length)
+                val readLen = audio.readSlice(startSample, length, rawScratch)
+                if (readLen < FRAME_LEN) continue
 
-                // Normalize audio: 85Hz highpass + peak normalization
-                val normalizedAudio = prepareAudioChunk(rawSlice, highpass)
+                // Normalize audio: 85Hz highpass + active-speech RMS normalization
+                val normLen = prepareAudioChunkInto(rawScratch, readLen, highpass, normScratch)
 
-                val emb = extractSegmentEmbedding(session, env, normalizedAudio, sampleRate)
+                val emb = extractSegmentEmbedding(session, env, normScratch, sampleRate, normLen, subWindowScratch)
                 if (emb != null) {
-                    if (hasVocalSyllabicModulation(rawSlice, sampleRate)) {
+                    if (hasVocalSyllabicModulation(rawScratch, sampleRate, readLen)) {
                         primaryEmbeddings.add(emb)
                         validPrimaryChunks.add(chunk)
                     } else {
@@ -473,7 +486,7 @@ object DiarizationEngine {
             }
 
             if (primaryEmbeddings.isEmpty()) {
-                return emptyList()
+                return@withSession emptyList()
             }
 
             val expectedSpeakers = ModelManager.expectedSpeakersKey(context).lowercase().trim()
@@ -517,10 +530,15 @@ object DiarizationEngine {
                     continue
                 }
 
-                val rawSlice = audio.getSlice(startSample, length)
-                val normalizedAudio = prepareAudioChunk(rawSlice, highpass)
+                ensureScratchCapacity(length)
+                val readLen = audio.readSlice(startSample, length, rawScratch)
+                if (readLen < FRAME_LEN) {
+                    allSpans.add(DiarSpan(shortChunk.startMs, shortChunk.endMs, "Cluster_${primaryLabels.firstOrNull() ?: 0}"))
+                    continue
+                }
+                val normLen = prepareAudioChunkInto(rawScratch, readLen, highpass, normScratch)
 
-                val emb = extractEmbedding(session, env, normalizedAudio)
+                val emb = extractEmbedding(session, env, normScratch, normLen)
                 val assignedCluster = if (emb != null && centroids.isNotEmpty()) {
                     centroids.maxByOrNull { (_, centroid) -> dotProduct(emb, centroid) }?.key ?: primaryLabels[0]
                 } else {
@@ -539,12 +557,9 @@ object DiarizationEngine {
                 }
             }
 
-            return allSpans.map { span ->
+            allSpans.map { span ->
                 span.copy(speaker = labelMap[span.speaker] ?: "Speaker 1")
             }
-        } finally {
-            try { session.close() } catch (_: Throwable) {}
-            try { opts.close() } catch (_: Throwable) {}
         }
     }
 
@@ -918,16 +933,22 @@ object DiarizationEngine {
      * articulated human speech (which exhibits deep inter-syllabic consonant/pause troughs)
      * from continuous instrumental music pads, HVAC hum, or silence.
      */
-    internal fun hasVocalSyllabicModulation(rawPcm: FloatArray, sampleRate: Int = 16000): Boolean {
-        if (rawPcm.size < FRAME_LEN) return false
+    internal fun hasVocalSyllabicModulation(
+        rawPcm: FloatArray,
+        sampleRate: Int = 16000,
+        length: Int = rawPcm.size
+    ): Boolean {
+        val effectiveLen = length.coerceIn(0, rawPcm.size)
+        if (effectiveLen < FRAME_LEN) return false
         var sumSq = 0.0
-        for (s in rawPcm) {
+        for (i in 0 until effectiveLen) {
+            val s = rawPcm[i]
             sumSq += (s * s).toDouble()
         }
-        val rms = sqrt(sumSq / rawPcm.size).toFloat()
+        val rms = sqrt(sumSq / effectiveLen).toFloat()
         if (rms < 0.002f) return false
 
-        val ste = AcousticAligner.computeEnergyProfile(rawPcm, sampleRate)
+        val ste = AcousticAligner.computeEnergyProfile(rawPcm, sampleRate, effectiveLen)
         if (ste.size < 10) return true
 
         val sorted = ste.clone().also { it.sort() }
@@ -954,22 +975,35 @@ object DiarizationEngine {
     // 85 Hz Highpass Filter + Active-Speech RMS Normalization for balanced dynamic range
     // across on-mic, distant off-mic, and AGC-compressed Zoom/VoIP audio
     internal fun prepareAudioChunk(rawPcm: FloatArray, highpass: HighpassFilter85Hz): FloatArray {
-        val filtered = highpass.filter(rawPcm)
-        if (filtered.isEmpty()) return filtered
+        val out = FloatArray(rawPcm.size)
+        prepareAudioChunkInto(rawPcm, rawPcm.size, highpass, out)
+        return out
+    }
+
+    internal fun prepareAudioChunkInto(
+        rawPcm: FloatArray,
+        length: Int,
+        highpass: HighpassFilter85Hz,
+        out: FloatArray
+    ): Int {
+        val effectiveLen = min(length, min(rawPcm.size, out.size)).coerceAtLeast(0)
+        if (effectiveLen == 0) return 0
+
+        highpass.filterInto(rawPcm, effectiveLen, out)
 
         var maxPeak = 0.0f
-        for (x in filtered) {
-            val a = abs(x)
+        for (i in 0 until effectiveLen) {
+            val a = abs(out[i])
             if (a > maxPeak) maxPeak = a
         }
-        if (maxPeak < 1e-4f) return filtered
+        if (maxPeak < 1e-4f) return effectiveLen
 
         // Active speech energy calculation (samples >= 10% of peak, ignoring ambient pauses)
         val silenceThresh = maxPeak * 0.10f
         var sumSq = 0.0
         var activeCount = 0
-        for (x in filtered) {
-            val a = abs(x)
+        for (i in 0 until effectiveLen) {
+            val a = abs(out[i])
             if (a >= silenceThresh) {
                 sumSq += (a * a).toDouble()
                 activeCount++
@@ -985,37 +1019,44 @@ object DiarizationEngine {
             scale = 0.95f / maxPeak
         }
 
-        for (i in filtered.indices) {
-            filtered[i] *= scale
+        for (i in 0 until effectiveLen) {
+            out[i] *= scale
         }
-        return filtered
+        return effectiveLen
     }
 
-    // Slices longer speech segments into 1.2s sub-windows with 0.6s hop and averages their embeddings,
+    // Slices longer speech segments into 1.5s sub-windows with 0.75s hop and averages their embeddings,
     // matching desktop extract_embeddings_batched (worker_diarization_engine.py) for stable voiceprints.
     internal fun extractSegmentEmbedding(
         session: OrtSession,
         env: OrtEnvironment,
         audio: FloatArray,
-        sampleRate: Int = 16000
+        sampleRate: Int = 16000,
+        length: Int = audio.size,
+        subScratch: FloatArray? = null
     ): FloatArray? {
+        val effectiveLen = length.coerceIn(0, audio.size)
         val windowSamples = (1.5f * sampleRate).toInt()
         val stepSamples = (0.75f * sampleRate).toInt()
         val minSegmentSamples = (0.5f * sampleRate).toInt()
 
-        if (audio.size <= (1.8f * sampleRate).toInt()) {
-            return extractEmbedding(session, env, audio)
+        if (effectiveLen <= (1.8f * sampleRate).toInt()) {
+            return extractEmbedding(session, env, audio, effectiveLen)
         }
 
+        val windowBuf = if (subScratch != null && subScratch.size >= windowSamples) {
+            subScratch
+        } else {
+            FloatArray(windowSamples)
+        }
         val subEmbs = mutableListOf<FloatArray>()
         var winStart = 0
-        while (winStart + minSegmentSamples < audio.size) {
-            val winEnd = min(winStart + windowSamples, audio.size)
+        while (winStart + minSegmentSamples < effectiveLen) {
+            val winEnd = min(winStart + windowSamples, effectiveLen)
             val winLen = winEnd - winStart
             if (winLen >= FRAME_LEN) {
-                val subSlice = FloatArray(winLen)
-                System.arraycopy(audio, winStart, subSlice, 0, winLen)
-                val emb = extractEmbedding(session, env, subSlice)
+                System.arraycopy(audio, winStart, windowBuf, 0, winLen)
+                val emb = extractEmbedding(session, env, windowBuf, winLen)
                 if (emb != null) {
                     subEmbs.add(emb)
                 }
@@ -1024,7 +1065,7 @@ object DiarizationEngine {
         }
 
         if (subEmbs.isEmpty()) {
-            return extractEmbedding(session, env, audio)
+            return extractEmbedding(session, env, audio, effectiveLen)
         }
 
         return computeCentroid(subEmbs)
@@ -1033,9 +1074,10 @@ object DiarizationEngine {
     internal fun extractEmbedding(
         session: OrtSession,
         env: OrtEnvironment,
-        audio: FloatArray
+        audio: FloatArray,
+        length: Int = audio.size
     ): FloatArray? {
-        val feats = computeFbank(audio)
+        val feats = computeFbank(audio, length)
         if (feats.isEmpty()) return null
 
         val numFrames = feats.size
@@ -1109,8 +1151,14 @@ object DiarizationEngine {
 
         fun filter(input: FloatArray): FloatArray {
             val out = FloatArray(input.size)
+            filterInto(input, input.size, out)
+            return out
+        }
+
+        fun filterInto(input: FloatArray, length: Int, out: FloatArray) {
+            val effectiveLen = min(length, min(input.size, out.size)).coerceAtLeast(0)
             var x1 = 0.0; var x2 = 0.0; var y1 = 0.0; var y2 = 0.0
-            for (i in input.indices) {
+            for (i in 0 until effectiveLen) {
                 val x0 = input[i].toDouble()
                 val y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
                 x2 = x1
@@ -1119,14 +1167,14 @@ object DiarizationEngine {
                 y1 = y0
                 out[i] = y0.toFloat()
             }
-            return out
         }
     }
 
     // Exact Kaldi-compliant 80-bin Mel Fbank extractor with pre-emphasis (0.97),
     // per-frame DC offset removal, Hamming window, and Cepstral Mean Subtraction (CMS)
-    internal fun computeFbank(pcm: FloatArray): List<FloatArray> {
-        val numFrames = (pcm.size - FRAME_LEN) / FRAME_SHIFT + 1
+    internal fun computeFbank(pcm: FloatArray, length: Int = pcm.size): List<FloatArray> {
+        val effectiveLen = length.coerceIn(0, pcm.size)
+        val numFrames = (effectiveLen - FRAME_LEN) / FRAME_SHIFT + 1
         if (numFrames <= 0) return emptyList()
 
         val frames = ArrayList<FloatArray>(numFrames)

@@ -5,18 +5,17 @@ Transcriber is an offline-first, privacy-focused Android application designed fo
 
 ---
 
-## 2. Current Release (`v0.87`)
+## 2. Current Release (`v0.88`)
 - **Native C++ & ONNX Engines:** On-device ASR via `transcribe.cpp` / `whisper.cpp` / `ggml` (plus optional `sherpa-onnx` in `max` builds) and speaker diarization via WeSpeaker CAM++ ONNX.
 - **Readable Transcript Formatting:** Sentence-boundary paragraph breaking (configurable 20–200 word threshold), `[MM:SS]` / `[HH:MM:SS]` time markers, optional accessible speaker colorization, and OpenXML `.docx` export alongside `.txt`, `.srt`, `.vtt`, and `.lrc`.
-- **Completed Release History:** All completed milestones (Priorities 1–63, 65–66) have been archived in [`CHANGELOG.md`](CHANGELOG.md).
+- **Completed Release History:** All completed milestones (Priorities 1–66) have been archived in [`CHANGELOG.md`](CHANGELOG.md).
 
 ---
 
 ## 3. Environment Guidance (`AI Studio` vs. `Antigravity`)
 Use these tags when picking up upcoming roadmap items:
-- **`AI Studio OK`** — Safe to implement, compile, and verify directly in AI Studio (pure Kotlin/XML logic verifiable via `gradle :app:testDebugUnitTest`).
-- **`AI Studio OK (verify in CI/device)`** — Safe to write and unit-test in AI Studio, but requires final verification on a real Android device, in Antigravity, or via GitHub Actions CI (e.g., Compose UI checks or `max`/`remote` variant builds that need `app/libs/sherpa-onnx.aar`).
-- **`Antigravity Recommended`** — Best completed locally in Antigravity / Android Studio with access to a real phone/emulator, Android NDK / `transcribe.cpp`, `sherpa-onnx.aar`, or local `release.keystore` (e.g., hardware audio capture/playback, Android 15 foreground service lifecycles, Android Keystore APIs, or release signing).
+- **`AI Studio OK (verify in CI/device)`** — Pure Kotlin/XML/workflow logic safe to write in AI Studio, with final Gradle compilation and `:app:testDebugUnitTest` verification run in Antigravity or GitHub Actions CI.
+- **`Antigravity Recommended`** — Best completed locally in Antigravity / Android Studio with Gradle, a real phone/emulator, Android NDK / `transcribe.cpp`, `sherpa-onnx.aar`, or local `release.keystore` (e.g., interactive Compose UI, Android SAF pickers, hardware audio capture/playback, Android Keystore APIs, or release signing).
 
 *(Note: Incremental modularization of large files such as `ScribScreen.kt` and `DiarizationEngine.kt` is handled continuously via `GEMINI.md` Rule 8 rather than as a standalone refactor. High-risk/low-benefit items such as release R8 shrinking are intentionally excluded.)*
 
@@ -49,12 +48,10 @@ Run one of the commands below in your local repo root on your PC to copy the Bas
 - *(No active Phase 1 items — Priorities 62–63 shipped in `v0.87`.)*
 
 ### Phase 2: Core Accuracy, Speed & Hardening
-- [ ] **Priority 64 — Diarization ONNX Caching & Adaptive Threading** `[AI Studio OK (verify in CI/device)]`
-  - Cache the WeSpeaker CAM++ `OrtSession`, align thread count with `CpuConfig.preferredThreadCount`, and reuse scratch buffers with `DecodedAudio.readSlice`.
-  - *Mitigation:* Synchronize session access, release/recreate cleanly on model path changes or low-memory callbacks, and verify identical embeddings against existing diarization unit tests (benchmark runtime speed on a real device).
-- [ ] **Priority 67 — Lazy Transcript History Index & Cross-Transcript Search** `[AI Studio OK (verify in CI/device)]`
+- [ ] **Priority 67 — Lazy Transcript History Index & Cross-Transcript Search** `[Antigravity Recommended]`
   - Store a lightweight metadata index for instant Transcripts tab loading, enabling global search and batch export/delete across saved transcripts.
-  - *Mitigation:* Keep existing `files/history/*.json` files as the source of truth and auto-rebuild the index if missing or out of sync so existing saved transcripts remain 100% backward-compatible.
+  - *Mitigation:* Store `fileLastModified`/`fileSize` per entry in an atomic `history_index.json`, keep `files/history/*.json` as the source of truth with automatic rebuild of missing/changed entries, and run full-text search on `Dispatchers.IO` one file at a time.
+  - *Environment note:* Touches interactive Compose search/multi-select UI, Android SAF batch export, and `org.json.JSONObject` (stubbed in JVM tests), so it is safer to build and tap-test directly in Antigravity on a real device.
 - [ ] **Priority 68 — Download Checksums & Remote Credential Hardening** `[Antigravity Recommended]`
   - Add SHA-256 verification for catalog model downloads, restrict cleartext `http://` endpoints to local/private networks, encrypt stored remote API keys with Android Keystore, and move release keystore passwords in `app/build.gradle` to environment/local properties.
   - *Mitigation:* Preserve existing `release.keystore` CI/local fallback behavior so APK upgrade signatures never break, and migrate existing plain-text endpoint keys seamlessly on first read.

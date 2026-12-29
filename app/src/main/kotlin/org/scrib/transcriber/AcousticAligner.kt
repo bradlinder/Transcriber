@@ -86,10 +86,11 @@ object AcousticAligner {
     /**
      * Computes smoothed frame energy profile (100 frames/sec at 10ms shift).
      */
-    fun computeEnergyProfile(samples: FloatArray, sampleRate: Int = 16000): FloatArray {
+    fun computeEnergyProfile(samples: FloatArray, sampleRate: Int = 16000, length: Int = samples.size): FloatArray {
+        val effectiveLen = length.coerceIn(0, samples.size)
         val frameLen = (FRAME_LEN_MS * sampleRate) / 1000
         val frameShift = (FRAME_SHIFT_MS * sampleRate) / 1000
-        val numFrames = max(0, (samples.size - frameLen) / frameShift + 1)
+        val numFrames = max(0, (effectiveLen - frameLen) / frameShift + 1)
         if (numFrames == 0) return FloatArray(0)
 
         val rawEnergy = FloatArray(numFrames)
