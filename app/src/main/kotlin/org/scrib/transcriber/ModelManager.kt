@@ -318,7 +318,11 @@ object ModelManager {
     fun diarizationSensitivityThreshold(context: Context): Float {
         val sens = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString("diarizationSensitivity", "normal") ?: "normal"
-        return when (sens.lowercase()) {
+        return diarizationSensitivityThresholdForKey(sens)
+    }
+
+    fun diarizationSensitivityThresholdForKey(sensKey: String): Float =
+        when (sensKey.lowercase()) {
             "low" -> 0.78f       // Aggressive merging; handles high room acoustics/distance variance
             "normal" -> 0.68f    // Calibrated WeSpeaker baseline matching desktop rtvs3
             "high" -> 0.58f      // Strict; separates subtle voice differences
@@ -326,7 +330,6 @@ object ModelManager {
             "ultra" -> 0.38f     // Maximum distinction
             else -> 0.68f
         }
-    }
 
     fun diarizationSensitivityKey(context: Context): String =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -549,6 +552,14 @@ object ModelManager {
     private const val KEY_ENABLED_FORMATS = "enabledExportFormats"
     private const val KEY_COLORIZE_SPEAKER_LABELS = "colorizeSpeakerLabels"
     private const val KEY_ALLOW_EXTERNAL_SERVICE = "allowExternalService"
+    private const val KEY_RETAIN_SOURCE_AUDIO = "retainSourceAudio"
+
+    fun retainSourceAudio(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_RETAIN_SOURCE_AUDIO, false)
+
+    fun setRetainSourceAudio(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_RETAIN_SOURCE_AUDIO, enabled).apply()
+    }
 
     fun allowExternalService(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ALLOW_EXTERNAL_SERVICE, false)

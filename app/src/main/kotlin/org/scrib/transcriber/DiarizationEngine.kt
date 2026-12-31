@@ -50,6 +50,8 @@ object DiarizationEngine {
         audio: DecodedAudio,
         sampleRate: Int = 16000,
         segments: List<TranscriptSegment>,
+        expectedSpeakersKeyOverride: String? = null,
+        sensitivityKeyOverride: String? = null,
         onProgress: (Float) -> Unit = {}
     ): List<TranscriptSegment> = withContext(Dispatchers.Default) {
         if (segments.isEmpty() || audio.sampleCount == 0) return@withContext segments
@@ -65,7 +67,16 @@ object DiarizationEngine {
 
         try {
             onProgress(0.1f)
-            val diarizedSpans = runNeuralDiarization(modelPath, audio, sampleRate, sentences, context, onProgress)
+            val diarizedSpans = runNeuralDiarization(
+                modelPath,
+                audio,
+                sampleRate,
+                sentences,
+                context,
+                onProgress,
+                expectedSpeakersKeyOverride,
+                sensitivityKeyOverride
+            )
             if (diarizedSpans.isEmpty()) {
                 return@withContext unassignedSpeakerAssignments(sentences)
             }
@@ -198,7 +209,7 @@ object DiarizationEngine {
         byteBuf.asFloatBuffer().put(samples)
         byteBuf.position(0)
         val decoded = DecodedAudio(listOf(byteBuf), samples.size)
-        return diarize(context, decoded, sampleRate, segments, onProgress)
+        return diarize(context, decoded, sampleRate, segments, onProgress = onProgress)
     }
 
     data class DiarSpan(val startMs: Long, val endMs: Long, val speaker: String)
@@ -397,7 +408,9 @@ object DiarizationEngine {
         sampleRate: Int,
         sentences: List<TimedSentence>,
         context: Context,
-        onProgress: (Float) -> Unit
+        onProgress: (Float) -> Unit,
+        expectedSpeakersKeyOverride: String? = null,
+        sensitivityKeyOverride: String? = null
     ): List<DiarSpan> {
         val primaryChunks = mutableListOf<TimedSentence>()
         val shortChunks = mutableListOf<TimedSentence>()
@@ -489,8 +502,12 @@ object DiarizationEngine {
                 return@withSession emptyList()
             }
 
-            val expectedSpeakers = ModelManager.expectedSpeakersKey(context).lowercase().trim()
-            val sensitivityThreshold = ModelManager.diarizationSensitivityThreshold(context)
+            val expectedSpeakers = (expectedSpeakersKeyOverride ?: ModelManager.expectedSpeakersKey(context)).lowercase().trim()
+            val sensitivityThreshold = if (sensitivityKeyOverride != null) {
+                ModelManager.diarizationSensitivityThresholdForKey(sensitivityKeyOverride)
+            } else {
+                ModelManager.diarizationSensitivityThreshold(context)
+            }
             Log.i(TAG, "Clustering ${primaryEmbeddings.size} primary voiceprints (expected=$expectedSpeakers, sensThreshold=$sensitivityThreshold)...")
 
             val primaryLabels = clusterPrimaryEmbeddings(primaryEmbeddings, expectedSpeakers, sensitivityThreshold)

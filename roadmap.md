@@ -5,10 +5,10 @@ Transcriber is an offline-first, privacy-focused Android application designed fo
 
 ---
 
-## 2. Current Release (`v0.90`)
+## 2. Current Release (`v0.91`)
 - **Native C++ & ONNX Engines:** On-device ASR via `transcribe.cpp` / `whisper.cpp` / `ggml` (plus optional `sherpa-onnx` in `max` builds) and speaker diarization via WeSpeaker CAM++ ONNX.
 - **Readable Transcript Formatting:** Sentence-boundary paragraph breaking (configurable 20–200 word threshold), `[MM:SS]` / `[HH:MM:SS]` time markers, optional accessible speaker colorization, and OpenXML `.docx` export alongside `.txt`, `.srt`, `.vtt`, and `.lrc`.
-- **Completed Release History:** All completed milestones (Priorities 1–69) have been archived in [`CHANGELOG.md`](CHANGELOG.md).
+- **Completed Release History:** All completed milestones (Priorities 1–71) have been archived in [`CHANGELOG.md`](CHANGELOG.md).
 
 ---
 
@@ -51,14 +51,6 @@ Run one of the commands below in your local repo root on your PC to copy the Bas
 - *(No active Phase 2 items — Priorities 67–69 shipped in `v0.89`–`v0.90`.)*
 
 ### Phase 3: Major Workflow Features
-- [ ] **Priority 70 — Synchronized Audio Playback & Tap-to-Seek** `[Antigravity Recommended]`
-  - Add an optional in-app audio mini-player tied to `[MM:SS]` timestamps so users can tap any paragraph or sentence to hear and verify the original audio.
-  - *Mitigation:* Place playback UI in its own focused file (`GEMINI.md` Rule 8), manage audio focus and `MediaPlayer` release cleanly across lifecycle changes, and make source audio retention opt-in/bounded so storage does not grow unbounded.
-  - *Environment note:* Needs real-device audio focus, playback seeking, and interactive Compose UI testing.
-- [ ] **Priority 71 — Re-Run Diarization Without Re-Transcribing** `[Antigravity Recommended]`
-  - Retain audio/timestamp references for recent sessions so speaker count or sensitivity changes only re-run fast CAM++ clustering.
-  - *Mitigation:* Guard cleanly when source audio is no longer accessible (gracefully disabling re-diarization) and preserve the user's undo stack before applying new speaker assignments.
-  - *Environment note:* Best built and tested on-device with real multi-speaker recordings across both `scrib` and `max` builds.
 - [ ] **Priority 72 — Checkpointed Transcription & Persistent Batch Queue** `[Antigravity Recommended]`
   - Persist `BatchQueueManager` state and per-window progress checkpoints so long multi-hour jobs can resume after interruption.
   - *Mitigation:* Write checkpoints atomically, validate that the source file/model still match on resume, and clean up stale checkpoint files upon completion or cancellation.

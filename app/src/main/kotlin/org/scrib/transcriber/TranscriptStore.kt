@@ -15,14 +15,25 @@ object TranscriptStore {
         try {
             val segments = JSONArray()
             transcript.segments.forEach {
-                segments.put(
-                    JSONObject()
-                        .put(START, it.startMs)
-                        .put(END, it.endMs)
-                        .put(TEXT, it.text)
-                        .put(PARAGRAPH, it.startsParagraph)
-                        .put(SPEAKER, it.speaker)
-                )
+                val segObj = JSONObject()
+                    .put(START, it.startMs)
+                    .put(END, it.endMs)
+                    .put(TEXT, it.text)
+                    .put(PARAGRAPH, it.startsParagraph)
+                    .put(SPEAKER, it.speaker)
+                if (it.words.isNotEmpty()) {
+                    val wordsArr = JSONArray()
+                    it.words.forEach { w ->
+                        wordsArr.put(
+                            JSONObject()
+                                .put(WORD_TEXT, w.word)
+                                .put(WORD_START, w.startMs)
+                                .put(WORD_END, w.endMs)
+                        )
+                    }
+                    segObj.put(WORDS, wordsArr)
+                }
+                segments.put(segObj)
             }
             val json = JSONObject()
                 .put(NAME, transcript.fileName)
@@ -42,6 +53,9 @@ object TranscriptStore {
                     .put(PEAK_PSS_MB, transcript.metrics.peakPssMb)
                     .put(FREE_RAM_MB, transcript.metrics.freeRamMb)
                 )
+            if (!transcript.retainedAudioPath.isNullOrBlank()) {
+                json.put(RETAINED_AUDIO_PATH, transcript.retainedAudioPath)
+            }
             TranscriptHistory.writeFileAtomically(file(context), json.toString())
         } catch (e: Throwable) {
             Log.w(LOG_TAG, "Couldn't keep the transcript", e)
@@ -74,13 +88,34 @@ object TranscriptStore {
         val segments = ArrayList<TranscriptSegment>(array.length())
         for (i in 0 until array.length()) {
             val segment = array.getJSONObject(i)
+            val wordsArr = segment.optJSONArray(WORDS)
+            val words = if (wordsArr != null) {
+                ArrayList<AcousticAligner.TimedWord>(wordsArr.length()).also { list ->
+                    for (j in 0 until wordsArr.length()) {
+                        val wObj = wordsArr.optJSONObject(j) ?: continue
+                        val wordText = wObj.optString(WORD_TEXT)
+                        if (wordText.isNotEmpty()) {
+                            list.add(
+                                AcousticAligner.TimedWord(
+                                    word = wordText,
+                                    startMs = wObj.optLong(WORD_START),
+                                    endMs = wObj.optLong(WORD_END)
+                                )
+                            )
+                        }
+                    }
+                }
+            } else {
+                emptyList()
+            }
             segments.add(
                 TranscriptSegment(
                     segment.optLong(START),
                     segment.optLong(END),
                     segment.optString(TEXT),
                     segment.optBoolean(PARAGRAPH),
-                    speaker = segment.optString(SPEAKER)
+                    speaker = segment.optString(SPEAKER),
+                    words = words
                 )
             )
         }
@@ -108,7 +143,8 @@ object TranscriptStore {
             segments = segments,
             format = format,
             percent = 100,
-            colorizeSpeakerLabels = ModelManager.colorizeSpeakerLabels(context)
+            colorizeSpeakerLabels = ModelManager.colorizeSpeakerLabels(context),
+            retainedAudioPath = json.optString(RETAINED_AUDIO_PATH).takeIf { it.isNotBlank() }
         )
     }
 
@@ -134,4 +170,9 @@ object TranscriptStore {
     private const val START = "start"
     private const val END = "end"
     private const val PARAGRAPH = "paragraph"
+    private const val RETAINED_AUDIO_PATH = "retainedAudioPath"
+    private const val WORDS = "words"
+    private const val WORD_TEXT = "w"
+    private const val WORD_START = "s"
+    private const val WORD_END = "e"
 }

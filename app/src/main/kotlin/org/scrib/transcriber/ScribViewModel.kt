@@ -62,7 +62,9 @@ data class TranscriberUiState(
     val appTheme: String = "system",
     val defaultExportFormat: String = "docx",
     val colorizeSpeakerLabels: Boolean = false,
-    val allowExternalService: Boolean = false
+    val allowExternalService: Boolean = false,
+    val retainSourceAudio: Boolean = false,
+    val retainedAudioBytes: Long = 0L
 )
 
 // A take in progress: how long it has been running and the recent microphone levels the meter
@@ -86,7 +88,8 @@ data class TranscribeUi(
     val showSpeakers: Boolean = true,
     val colorizeSpeakerLabels: Boolean = false,
     val historyId: String? = null,
-    val warning: String? = null
+    val warning: String? = null,
+    val retainedAudioPath: String? = null
 ) {
     val formatted: String get() = if (segments.isEmpty()) text else segments.format(format, wordThreshold, showTimestamps, showSpeakers)
 }
@@ -196,13 +199,70 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
             appTheme = ModelManager.appTheme(ctx),
             defaultExportFormat = ModelManager.defaultExportFormat(ctx),
             colorizeSpeakerLabels = ModelManager.colorizeSpeakerLabels(ctx),
-            allowExternalService = ModelManager.allowExternalService(ctx)
+            allowExternalService = ModelManager.allowExternalService(ctx),
+            retainSourceAudio = ModelManager.retainSourceAudio(ctx),
+            retainedAudioBytes = RetainedAudioStore.totalBytes(ctx)
         )
     }
 
     fun setAllowExternalService(enabled: Boolean) {
         ModelManager.setAllowExternalService(ctx, enabled)
         push()
+    }
+
+    fun setRetainSourceAudio(enabled: Boolean) {
+        ModelManager.setRetainSourceAudio(ctx, enabled)
+        push()
+    }
+
+    fun clearRetainedAudio() {
+        viewModelScope.launch(Dispatchers.IO) {
+            RetainedAudioStore.clearAll(ctx)
+            withContext(Dispatchers.Main) {
+                toast(R.string.transcript_saved)
+                push()
+            }
+        }
+    }
+
+    fun rediarizeSegments(
+        segments: List<TranscriptSegment>,
+        retainedAudioPath: String?,
+        sourceUri: Uri?,
+        expectedSpeakersKey: String,
+        sensitivityKey: String,
+        onProgress: (Float) -> Unit,
+        onComplete: (Result<List<TranscriptSegment>>) -> Unit
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                val source = RetainedAudioStore.resolveReadableAudio(ctx, retainedAudioPath, sourceUri)
+                    ?: throw IllegalStateException("Source audio is no longer available for re-diarization.")
+                val pfd = RetainedAudioStore.openFileDescriptor(ctx, source)
+                    ?: throw IllegalStateException("Could not open source audio file.")
+                val decoded = try {
+                    AudioDecoder.decodeToPcm16kMono(pfd, CancellationToken(), ctx.cacheDir)
+                } finally {
+                    try { pfd.close() } catch (_: Throwable) {}
+                }
+                decoded.use { audio ->
+                    DiarizationEngine.diarize(
+                        context = ctx,
+                        audio = audio,
+                        sampleRate = 16000,
+                        segments = segments,
+                        expectedSpeakersKeyOverride = expectedSpeakersKey,
+                        sensitivityKeyOverride = sensitivityKey,
+                        onProgress = { prog ->
+                            viewModelScope.launch(Dispatchers.Main) { onProgress(prog) }
+                        }
+                    ).scrubTranscript()
+                }
+            }
+            withContext(Dispatchers.Main) {
+                onComplete(result)
+            }
+        }
     }
 
     fun setColorizeSpeakerLabels(enabled: Boolean) {
@@ -512,6 +572,11 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
             val wordThreshold = ModelManager.paragraphWordThreshold(ctx)
             val format = TranscriptFormat.fromString(ModelManager.defaultExportFormat(ctx))
             val formatted = segments.format(format, wordThreshold, showTimestamps = true, showSpeakers = true)
+            val retainedPath = if (ModelManager.retainSourceAudio(ctx)) {
+                RetainedAudioStore.retainFromUri(ctx, uri, fileName, key = "batch-$itemId")
+            } else {
+                null
+            }
 
             return TranscribeUi(
                 fileName = fileName,
@@ -522,7 +587,8 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
                 metrics = TranscriptionMetrics(),
                 segments = segments,
                 format = format,
-                percent = 100
+                percent = 100,
+                retainedAudioPath = retainedPath
             )
         } finally {
             try { decodedAudio.close() } catch (_: Throwable) {}

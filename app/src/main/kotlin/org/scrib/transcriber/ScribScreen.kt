@@ -13,6 +13,10 @@ import android.webkit.MimeTypeMap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.FilterChip
@@ -202,6 +206,9 @@ fun TranscriberScreen(
     onSelectDefaultFormat: (String) -> Unit = {},
     onColorizeSpeakerLabelsChange: (Boolean) -> Unit = {},
     onAllowExternalServiceChange: (Boolean) -> Unit = {},
+    onRetainSourceAudioChange: (Boolean) -> Unit = {},
+    onClearRetainedAudio: () -> Unit = {},
+    onRediarize: ((List<TranscriptSegment>, String?, Uri?, String, String, (Float) -> Unit, (Result<List<TranscriptSegment>>) -> Unit) -> Unit)? = null,
     onRenameSpeaker: (String, String) -> Unit = { _, _ -> },
     onRenameSpeakerInstance: (Int, String) -> Unit = { _, _ -> },
     onDeleteSpeakerLabel: (Int) -> Unit = {},
@@ -341,6 +348,8 @@ fun TranscriberScreen(
                         onSelectDefaultFormat = onSelectDefaultFormat,
                         onColorizeSpeakerLabelsChange = onColorizeSpeakerLabelsChange,
                         onAllowExternalServiceChange = onAllowExternalServiceChange,
+                        onRetainSourceAudioChange = onRetainSourceAudioChange,
+                        onClearRetainedAudio = onClearRetainedAudio,
                         onToggleStandard = {
                             val next = !modelsExpanded
                             modelsExpanded = next
@@ -488,6 +497,9 @@ fun TranscriberScreen(
                 onToggleTimestamps = onToggleTimestamps,
                 onToggleSpeakers = onToggleSpeakers,
                 onToggleColorizeSpeakers = onToggleColorizeSpeakers,
+                defaultExpectedSpeakersKey = state.expectedSpeakersKey,
+                defaultSensitivityKey = state.diarizationSensitivityKey,
+                onRediarize = onRediarize,
                 onOpenBatchQueue = { showBatchDialog = true }
             )
         }
@@ -498,6 +510,9 @@ fun TranscriberScreen(
             entry = entry,
             defaultExportFormat = state.defaultExportFormat,
             defaultColorizeSpeakers = state.colorizeSpeakerLabels,
+            defaultExpectedSpeakersKey = state.expectedSpeakersKey,
+            defaultSensitivityKey = state.diarizationSensitivityKey,
+            onRediarize = onRediarize,
             onClose = onCloseHistoryEntry,
             onSaveFile = { uri, format, segments, showTimestamps, showSpeakers, colorizeSpeakers, text ->
                 onSaveHistoryFile(entry.id, uri, text, format, segments, showTimestamps, showSpeakers, colorizeSpeakers, entry.fileName)
@@ -811,6 +826,8 @@ private fun SettingsTab(
     onSelectDefaultFormat: (String) -> Unit = {},
     onColorizeSpeakerLabelsChange: (Boolean) -> Unit = {},
     onAllowExternalServiceChange: (Boolean) -> Unit = {},
+    onRetainSourceAudioChange: (Boolean) -> Unit = {},
+    onClearRetainedAudio: () -> Unit = {},
     onOpenDictionary: () -> Unit,
     onOpenBenchmarks: () -> Unit,
     onSelfTest: () -> Unit,
@@ -961,6 +978,14 @@ private fun SettingsTab(
             item { BenchmarkEntry(state.benchmarkRuns, onOpenBenchmarks) }
         }
         item { ExternalServiceSettingCard(state.allowExternalService, onAllowExternalServiceChange) }
+        item {
+            RetainAudioSettingCard(
+                enabled = state.retainSourceAudio,
+                retainedBytes = state.retainedAudioBytes,
+                onToggle = onRetainSourceAudioChange,
+                onClear = onClearRetainedAudio
+            )
+        }
     }
 }
 
@@ -2286,15 +2311,99 @@ private fun FullScreenTranscriptScreen(
     onToggleTimestamps: (Boolean) -> Unit,
     onToggleSpeakers: (Boolean) -> Unit,
     onToggleColorizeSpeakers: (Boolean) -> Unit = {},
+    retainedAudioPath: String? = null,
+    sourceUri: Uri? = null,
+    defaultExpectedSpeakersKey: String = "auto",
+    defaultSensitivityKey: String = "normal",
+    onRediarize: ((List<TranscriptSegment>, String?, Uri?, String, String, (Float) -> Unit, (Result<List<TranscriptSegment>>) -> Unit) -> Unit)? = null,
+    onApplyRediarizedSegments: ((List<TranscriptSegment>) -> Unit)? = null,
     onSaveToHistory: (() -> Unit)? = null,
     onOpenBatchQueue: (() -> Unit)? = null
 ) {
     val cs = MaterialTheme.colorScheme
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var showAllSpeakersDialog by rememberSaveable { mutableStateOf(false) }
     var showDisplayOptionsDialog by rememberSaveable { mutableStateOf(false) }
     var showFindReplaceBar by rememberSaveable { mutableStateOf(false) }
+    var showRediarizeDialog by rememberSaveable { mutableStateOf(false) }
+    var rediarizeRunning by remember { mutableStateOf(false) }
+    var rediarizeProgress by remember { mutableStateOf(0f) }
+    var rediarizeError by remember { mutableStateOf<String?>(null) }
+
+    val audioSource = remember(retainedAudioPath, sourceUri, running) {
+        if (running) null else RetainedAudioStore.resolveReadableAudio(context, retainedAudioPath, sourceUri)
+    }
+    val playbackController = remember(context) { AudioPlaybackController(context) }
+    val playbackState by playbackController.state.collectAsState()
+
+    LaunchedEffect(audioSource) {
+        if (audioSource != null) {
+            playbackController.prepare(audioSource)
+        } else {
+            playbackController.release()
+        }
+    }
+
+    LaunchedEffect(playbackState.isPlaying) {
+        while (playbackState.isPlaying) {
+            playbackController.pollPosition()
+            delay(250L)
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, playbackController) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                playbackController.pause()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            playbackController.release()
+        }
+    }
+
+    if (showRediarizeDialog && onRediarize != null && onApplyRediarizedSegments != null) {
+        RediarizeDialog(
+            initialExpectedSpeakersKey = defaultExpectedSpeakersKey,
+            initialSensitivityKey = defaultSensitivityKey,
+            running = rediarizeRunning,
+            progress = rediarizeProgress,
+            error = rediarizeError,
+            onDismiss = {
+                if (!rediarizeRunning) {
+                    showRediarizeDialog = false
+                    rediarizeError = null
+                }
+            },
+            onConfirm = { speakersKey, sensKey ->
+                playbackController.pause()
+                rediarizeRunning = true
+                rediarizeProgress = 0f
+                rediarizeError = null
+                onRediarize(
+                    segments,
+                    retainedAudioPath,
+                    sourceUri,
+                    speakersKey,
+                    sensKey,
+                    { p -> rediarizeProgress = p },
+                    { result ->
+                        rediarizeRunning = false
+                        result.onSuccess { updated ->
+                            onApplyRediarizedSegments(updated)
+                            showRediarizeDialog = false
+                        }.onFailure { err ->
+                            rediarizeError = err.message ?: "Re-diarization failed"
+                        }
+                    }
+                )
+            }
+        )
+    }
     var isFullDocumentEditing by rememberSaveable { mutableStateOf(false) }
     var fullDocumentFieldValue by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(formattedText)) }
     var lastSavedText by rememberSaveable { mutableStateOf(formattedText) }
@@ -2706,6 +2815,30 @@ private fun FullScreenTranscriptScreen(
                                         }
                                     )
                                 }
+                                if (!running && onRediarize != null && onApplyRediarizedSegments != null) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                if (audioSource != null) "Re-Run Diarization"
+                                                else "Re-Run Diarization (No audio)"
+                                            )
+                                        },
+                                        enabled = audioSource != null,
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            rediarizeError = null
+                                            rediarizeProgress = 0f
+                                            showRediarizeDialog = true
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                painterResource(R.drawable.ic_tab_graphic_eq),
+                                                contentDescription = null,
+                                                tint = if (audioSource != null) cs.primary else cs.onSurfaceVariant.copy(alpha = 0.38f)
+                                            )
+                                        }
+                                    )
+                                }
                                 if (onOpenBatchQueue != null) {
                                     DropdownMenuItem(
                                         text = { Text("Batch Queue") },
@@ -3038,6 +3171,10 @@ private fun FullScreenTranscriptScreen(
                                 ) {
                                     itemsIndexed(turnBlocks, key = { idx, block -> "${block.segmentIndex}_${block.startMs}_$idx" }) { blockIdx, block ->
                                         val timeLabel = if (showTimestamps) "[${clockMMSS(block.startMs)}] " else ""
+                                        val nextBlockStartMs = turnBlocks.getOrNull(blockIdx + 1)?.startMs ?: Long.MAX_VALUE
+                                        val isPlaybackActiveBlock = playbackState.isReady &&
+                                            (playbackState.isPlaying || playbackState.positionMs > 0L) &&
+                                            playbackState.positionMs in block.startMs until nextBlockStartMs
                                         val blockOccurrences = blockMatches.filter { it.blockIndex == blockIdx }
                                         val annotatedText = buildAnnotatedString {
                                             val text = block.text
@@ -3068,7 +3205,19 @@ private fun FullScreenTranscriptScreen(
                                             }
                                         }
 
-                                        Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+                                        Surface(
+                                            color = if (isPlaybackActiveBlock) cs.primaryContainer.copy(alpha = 0.25f) else Color.Transparent,
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
+                                        ) {
+                                        Column(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .padding(
+                                                    horizontal = if (isPlaybackActiveBlock) 6.dp else 0.dp,
+                                                    vertical = if (isPlaybackActiveBlock) 4.dp else 2.dp
+                                                )
+                                        ) {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -3079,12 +3228,30 @@ private fun FullScreenTranscriptScreen(
                                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                                 ) {
                                                     if (showTimestamps) {
-                                                        Text(
-                                                            timeLabel,
-                                                            fontSize = 12.5.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = cs.primary
-                                                        )
+                                                        if (audioSource != null && playbackState.isReady) {
+                                                            Surface(
+                                                                color = if (isPlaybackActiveBlock) cs.primary else cs.primary.copy(alpha = 0.12f),
+                                                                shape = RoundedCornerShape(8.dp),
+                                                                modifier = Modifier.clickableRow(RoundedCornerShape(8.dp)) {
+                                                                    playbackController.seekTo(block.startMs, autoPlay = true)
+                                                                }
+                                                            ) {
+                                                                Text(
+                                                                    "[${clockMMSS(block.startMs)}]",
+                                                                    fontSize = 12.sp,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    color = if (isPlaybackActiveBlock) cs.onPrimary else cs.primary,
+                                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                                )
+                                                            }
+                                                        } else {
+                                                            Text(
+                                                                timeLabel,
+                                                                fontSize = 12.5.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = cs.primary
+                                                            )
+                                                        }
                                                     }
                                                     val isSpeakerMatch = (blockMatches.getOrNull(currentMatchIndex)?.let { it.blockIndex == blockIdx && it.startIndex == -1 } == true)
                                                     if (showSpeakers && (block.showSpeakerLabel || block.speaker.isBlank())) {
@@ -3142,6 +3309,7 @@ private fun FullScreenTranscriptScreen(
                                                 color = cs.onSurface
                                             )
                                         }
+                                        }
                                     }
                                 }
                             }
@@ -3176,7 +3344,16 @@ private fun FullScreenTranscriptScreen(
                     tonalElevation = 4.dp,
                     modifier = Modifier.fillMaxWidth().navigationBarsPadding()
                 ) {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    Column(Modifier.fillMaxWidth()) {
+                        if (audioSource != null && playbackState.isReady && !running) {
+                            AudioMiniPlayerBar(
+                                state = playbackState,
+                                onTogglePlayPause = playbackController::togglePlayPause,
+                                onSeekTo = { ms -> playbackController.seekTo(ms, autoPlay = false) },
+                                onSkipBy = playbackController::skipBy
+                            )
+                        }
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
                         if (running && onCancel != null) {
                             OutlinedButton(
                                 onClick = onCancel,
@@ -3210,6 +3387,7 @@ private fun FullScreenTranscriptScreen(
                                     }
                                 }
                             }
+                        }
                         }
                     }
                 }
@@ -3367,6 +3545,9 @@ private fun TranscriptionDialog(
     onToggleTimestamps: (Boolean) -> Unit = {},
     onToggleSpeakers: (Boolean) -> Unit = {},
     onToggleColorizeSpeakers: (Boolean) -> Unit = {},
+    defaultExpectedSpeakersKey: String = "auto",
+    defaultSensitivityKey: String = "normal",
+    onRediarize: ((List<TranscriptSegment>, String?, Uri?, String, String, (Float) -> Unit, (Result<List<TranscriptSegment>>) -> Unit) -> Unit)? = null,
     onOpenBatchQueue: (() -> Unit)? = null
 ) {
     val undoStack = remember { mutableStateListOf<List<TranscriptSegment>>() }
@@ -3418,7 +3599,17 @@ private fun TranscriptionDialog(
         },
         onToggleTimestamps = onToggleTimestamps,
         onToggleSpeakers = onToggleSpeakers,
-            onToggleColorizeSpeakers = onToggleColorizeSpeakers,
+        onToggleColorizeSpeakers = onToggleColorizeSpeakers,
+        retainedAudioPath = t.retainedAudioPath,
+        sourceUri = t.sourceUri,
+        defaultExpectedSpeakersKey = defaultExpectedSpeakersKey,
+        defaultSensitivityKey = defaultSensitivityKey,
+        onRediarize = onRediarize,
+        onApplyRediarizedSegments = { newSegments ->
+            pushUndoAndApply {
+                TranscriptionRun.setSegments(newSegments)
+            }
+        },
         onSaveToHistory = if (!t.running && t.error == null && t.text.isNotBlank()) onSaveToHistory else null,
         onOpenBatchQueue = onOpenBatchQueue
     )
@@ -3429,6 +3620,9 @@ private fun HistoryEntryDialog(
     entry: TranscriptHistory.Entry,
     defaultExportFormat: String,
     defaultColorizeSpeakers: Boolean = false,
+    defaultExpectedSpeakersKey: String = "auto",
+    defaultSensitivityKey: String = "normal",
+    onRediarize: ((List<TranscriptSegment>, String?, Uri?, String, String, (Float) -> Unit, (Result<List<TranscriptSegment>>) -> Unit) -> Unit)? = null,
     onClose: () -> Unit,
     onSaveFile: (Uri, TranscriptFormat, List<TranscriptSegment>, Boolean, Boolean, Boolean, String) -> Unit,
     onUpdateEntry: (String, List<TranscriptSegment>) -> Unit,
@@ -3512,6 +3706,13 @@ private fun HistoryEntryDialog(
         onToggleColorizeSpeakers = {
             colorizeSpeakerLabels = it
             onUpdateColorize(entry.id, it)
+        },
+        retainedAudioPath = entry.retainedAudioPath,
+        defaultExpectedSpeakersKey = defaultExpectedSpeakersKey,
+        defaultSensitivityKey = defaultSensitivityKey,
+        onRediarize = onRediarize,
+        onApplyRediarizedSegments = { newSegments ->
+            pushUndoAndApply(newSegments)
         }
     )
 }

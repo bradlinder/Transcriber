@@ -20,7 +20,8 @@ object TranscriptHistory {
         val modelName: String?,
         val text: String,
         val segments: List<TranscriptSegment>,
-        val colorizeSpeakerLabels: Boolean? = null
+        val colorizeSpeakerLabels: Boolean? = null,
+        val retainedAudioPath: String? = null
     )
 
     data class Summary(
@@ -52,7 +53,8 @@ object TranscriptHistory {
             modelName = transcript.modelName,
             text = transcript.text,
             segments = transcript.segments,
-            colorizeSpeakerLabels = transcript.colorizeSpeakerLabels
+            colorizeSpeakerLabels = transcript.colorizeSpeakerLabels,
+            retainedAudioPath = transcript.retainedAudioPath
         )
         val written = write(context, entry)
         if (written != null) {
@@ -95,7 +97,14 @@ object TranscriptHistory {
 
     fun delete(context: Context, id: String) {
         try {
-            file(context, id).delete()
+            val target = file(context, id)
+            val retainedPath = runCatching {
+                if (target.isFile) {
+                    JSONObject(target.readText()).optString(RETAINED_AUDIO_PATH).takeIf { it.isNotBlank() }
+                } else null
+            }.getOrNull()
+            target.delete()
+            RetainedAudioStore.deleteIfManaged(context, retainedPath)
             removeIndexEntry(context, id)
         } catch (e: Throwable) {
             Log.w(LOG_TAG, "Couldn't drop the kept transcript", e)
@@ -162,14 +171,25 @@ object TranscriptHistory {
     internal fun writeEntryToDir(directory: File, entry: Entry): File {
         val segments = JSONArray()
         entry.segments.forEach {
-            segments.put(
-                JSONObject()
-                    .put(START, it.startMs)
-                    .put(END, it.endMs)
-                    .put(TEXT, it.text)
-                    .put(PARAGRAPH, it.startsParagraph)
-                    .put(SPEAKER, it.speaker)
-            )
+            val segObj = JSONObject()
+                .put(START, it.startMs)
+                .put(END, it.endMs)
+                .put(TEXT, it.text)
+                .put(PARAGRAPH, it.startsParagraph)
+                .put(SPEAKER, it.speaker)
+            if (it.words.isNotEmpty()) {
+                val wordsArr = JSONArray()
+                it.words.forEach { w ->
+                    wordsArr.put(
+                        JSONObject()
+                            .put(WORD_TEXT, w.word)
+                            .put(WORD_START, w.startMs)
+                            .put(WORD_END, w.endMs)
+                    )
+                }
+                segObj.put(WORDS, wordsArr)
+            }
+            segments.put(segObj)
         }
         val json = JSONObject()
             .put(ID, entry.id)
@@ -180,6 +200,9 @@ object TranscriptHistory {
             .put(SEGMENTS, segments)
         if (entry.colorizeSpeakerLabels != null) {
             json.put(COLORIZE_SPEAKERS, entry.colorizeSpeakerLabels)
+        }
+        if (!entry.retainedAudioPath.isNullOrBlank()) {
+            json.put(RETAINED_AUDIO_PATH, entry.retainedAudioPath)
         }
         val target = fileInDir(directory, entry.id)
         writeFileAtomically(target, json.toString())
@@ -240,13 +263,34 @@ object TranscriptHistory {
         val segments = ArrayList<TranscriptSegment>(array.length())
         for (i in 0 until array.length()) {
             val segment = array.getJSONObject(i)
+            val wordsArr = segment.optJSONArray(WORDS)
+            val words = if (wordsArr != null) {
+                ArrayList<AcousticAligner.TimedWord>(wordsArr.length()).also { list ->
+                    for (j in 0 until wordsArr.length()) {
+                        val wObj = wordsArr.optJSONObject(j) ?: continue
+                        val wordText = wObj.optString(WORD_TEXT)
+                        if (wordText.isNotEmpty()) {
+                            list.add(
+                                AcousticAligner.TimedWord(
+                                    word = wordText,
+                                    startMs = wObj.optLong(WORD_START),
+                                    endMs = wObj.optLong(WORD_END)
+                                )
+                            )
+                        }
+                    }
+                }
+            } else {
+                emptyList()
+            }
             segments.add(
                 TranscriptSegment(
                     segment.optLong(START),
                     segment.optLong(END),
                     segment.optString(TEXT),
                     segment.optBoolean(PARAGRAPH),
-                    speaker = segment.optString(SPEAKER)
+                    speaker = segment.optString(SPEAKER),
+                    words = words
                 )
             )
         }
@@ -257,7 +301,8 @@ object TranscriptHistory {
             modelName = json.optString(MODEL).takeIf { it.isNotBlank() },
             text = text,
             segments = segments,
-            colorizeSpeakerLabels = if (json.has(COLORIZE_SPEAKERS)) json.getBoolean(COLORIZE_SPEAKERS) else null
+            colorizeSpeakerLabels = if (json.has(COLORIZE_SPEAKERS)) json.getBoolean(COLORIZE_SPEAKERS) else null,
+            retainedAudioPath = json.optString(RETAINED_AUDIO_PATH).takeIf { it.isNotBlank() }
         )
     }
 
@@ -401,6 +446,11 @@ object TranscriptHistory {
     private const val PARAGRAPH = "paragraph"
     private const val SPEAKER = "speaker"
     private const val COLORIZE_SPEAKERS = "colorizeSpeakerLabels"
+    private const val RETAINED_AUDIO_PATH = "retainedAudioPath"
+    private const val WORDS = "words"
+    private const val WORD_TEXT = "w"
+    private const val WORD_START = "s"
+    private const val WORD_END = "e"
     private const val PREVIEW = "preview"
     private const val SPEAKER_COUNT = "speakerCount"
     private const val FILE_LAST_MODIFIED = "fileLastModified"

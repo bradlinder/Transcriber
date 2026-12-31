@@ -229,10 +229,24 @@ object TranscriptionRun {
                     _state.value = null
                     result = TranscriptionRunResult.CANCELLED
                 } else {
+                    val retainedPath = if (persistTranscript && ModelManager.retainSourceAudio(app)) {
+                        RetainedAudioStore.retainFromUri(
+                            context = app,
+                            uri = uri,
+                            fileName = name,
+                            key = "run-${System.currentTimeMillis().toString(36)}"
+                        )
+                    } else {
+                        null
+                    }
                     _state.update {
                         it?.copy(
                             text = text.ifBlank { app.getString(R.string.transcribe_no_speech) },
-                            segments = segments, running = false, percent = 100, etaMs = null
+                            segments = segments,
+                            running = false,
+                            percent = 100,
+                            etaMs = null,
+                            retainedAudioPath = retainedPath
                         )
                     }
                     val settled = processMemory(app)

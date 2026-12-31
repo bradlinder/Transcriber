@@ -5,6 +5,7 @@
         <exclude domain="file" path="history"/>
         <exclude domain="file" path="history_index.json"/>
         <exclude domain="file" path="last-transcript.json"/>
+        <exclude domain="file" path="retained_audio"/>
         <exclude domain="sharedpref" path="endpoint.xml"/>
         <exclude domain="external" path="models"/>
     </cloud-backup>
@@ -12,6 +13,7 @@
         <exclude domain="file" path="history"/>
         <exclude domain="file" path="history_index.json"/>
         <exclude domain="file" path="last-transcript.json"/>
+        <exclude domain="file" path="retained_audio"/>
         <exclude domain="sharedpref" path="endpoint.xml"/>
         <exclude domain="external" path="models"/>
     </device-transfer>
