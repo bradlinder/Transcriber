@@ -30,16 +30,20 @@ class TranscriptionForegroundService : Service() {
         super.onCreate()
         acquireWakeLock()
         createChannel()
-        goForeground(notification(TranscriptionRun.state.value))
+        goForeground(notification(TranscriptionRun.state.value, BatchQueueManager.state.value))
         scope.launch {
-            combine(TranscriptionRun.state, BenchmarkBatchGate.active) { state, batchActive ->
-                state to batchActive
-            }.collect { (state, batchActive) ->
-                if (!batchActive && (state == null || !state.running)) {
+            combine(
+                TranscriptionRun.state,
+                BenchmarkBatchGate.active,
+                BatchQueueManager.state
+            ) { state, batchActive, batchQueueState ->
+                Triple(state, batchActive, batchQueueState)
+            }.collect { (state, batchActive, batchQueueState) ->
+                if (!batchActive && (state == null || !state.running) && !batchQueueState.running) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 } else {
-                    manager().notify(NOTIFICATION_ID, notification(state))
+                    manager().notify(NOTIFICATION_ID, notification(state, batchQueueState))
                 }
             }
         }
@@ -67,10 +71,10 @@ class TranscriptionForegroundService : Service() {
     }
 
     private fun cancelActiveRun() {
-        if (BenchmarkBatchGate.isActive) {
-            BenchmarkRunner.cancel()
-        } else {
-            TranscriptionRun.cancel(applicationContext)
+        when {
+            BenchmarkBatchGate.isActive -> BenchmarkRunner.cancel()
+            BatchQueueManager.state.value.running -> BatchQueueManager.cancel()
+            else -> TranscriptionRun.cancel(applicationContext)
         }
     }
 
@@ -114,7 +118,7 @@ class TranscriptionForegroundService : Service() {
         }
     }
 
-    private fun notification(state: TranscribeUi?): Notification {
+    private fun notification(state: TranscribeUi?, batchQueueState: BatchBatchState): Notification {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -130,10 +134,28 @@ class TranscriptionForegroundService : Service() {
             getString(R.string.action_cancel),
             cancelIntent
         ).build()
-        val percent = state?.percent ?: -1
+        val useBatch = batchQueueState.running && state?.running != true
+        val activeBatchItem = if (useBatch) {
+            batchQueueState.items.getOrNull(batchQueueState.currentIndex)
+        } else {
+            null
+        }
+        val title = when {
+            activeBatchItem != null -> activeBatchItem.fileName
+            else -> state?.fileName ?: getString(R.string.notif_transcribing)
+        }
+        val percent = when {
+            activeBatchItem != null -> activeBatchItem.percent
+            else -> state?.percent ?: -1
+        }
+        val contentText = if (useBatch && activeBatchItem != null) {
+            "Batch ${batchQueueState.currentIndex + 1}/${batchQueueState.items.size} · ${percent.coerceIn(0, 100)}%"
+        } else {
+            progressLine(state)
+        }
         val builder = Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle(state?.fileName ?: getString(R.string.notif_transcribing))
-            .setContentText(progressLine(state))
+            .setContentTitle(title)
+            .setContentText(contentText)
             .setSmallIcon(R.drawable.ic_tab_graphic_eq)
             .setContentIntent(open)
             .addAction(cancelAction)

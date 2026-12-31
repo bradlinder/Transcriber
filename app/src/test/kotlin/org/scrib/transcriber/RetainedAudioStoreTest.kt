@@ -77,4 +77,22 @@ class RetainedAudioStoreTest {
         assertEquals(0.38f, ModelManager.diarizationSensitivityThresholdForKey("ultra"), 0.0001f)
         assertEquals(0.68f, ModelManager.diarizationSensitivityThresholdForKey("unknown"), 0.0001f)
     }
+
+    @Test
+    fun isPathInsideDirectoryRejectsSiblingPrefixPaths() {
+        val parent = Files.createTempDirectory("retained_parent").toFile()
+        try {
+            val managedDir = File(parent, "retained_audio").apply { mkdirs() }
+            val siblingDir = File(parent, "retained_audio_other").apply { mkdirs() }
+            val validFile = File(managedDir, "clip.m4a")
+            val siblingFile = File(siblingDir, "other.m4a")
+            val escapedFile = File(managedDir, "../retained_audio_other/other.m4a")
+
+            assertTrue(RetainedAudioStore.isPathInsideDirectory(validFile.path, managedDir))
+            assertFalse(RetainedAudioStore.isPathInsideDirectory(siblingFile.path, managedDir))
+            assertFalse(RetainedAudioStore.isPathInsideDirectory(escapedFile.path, managedDir))
+        } finally {
+            parent.deleteRecursively()
+        }
+    }
 }

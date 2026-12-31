@@ -462,6 +462,15 @@ object ModelManager {
         connection.readTimeout = 60000
         connection.instanceFollowRedirects = true
         try {
+            val code = connection.responseCode
+            if (code !in 200..299) {
+                throw RuntimeException("Download failed with HTTP $code")
+            }
+            if (url.startsWith("https://", ignoreCase = true) &&
+                !connection.url.protocol.equals("https", ignoreCase = true)
+            ) {
+                throw SecurityException("Refusing insecure redirect to ${connection.url.protocol}")
+            }
             val total = connection.contentLengthLong
             connection.inputStream.use { input ->
                 temp.outputStream().use { output ->
@@ -519,11 +528,25 @@ object ModelManager {
     fun isModelFile(fileName: String): Boolean =
         fileName.endsWith(".bin") || fileName.endsWith(".gguf")
 
+    internal fun sanitizeModelFileName(suggestedName: String?): String {
+        val rawBase = (suggestedName ?: "imported-model.gguf")
+            .replace('\\', '/')
+            .substringAfterLast('/')
+        val cleaned = rawBase
+            .replace(Regex("""[^A-Za-z0-9._-]"""), "_")
+            .trimStart('.')
+            .ifBlank { "imported-model.gguf" }
+        return if (isModelFile(cleaned)) cleaned else "$cleaned.gguf"
+    }
+
     fun importFromUri(context: Context, uri: Uri, suggestedName: String?): String {
-        val name = (suggestedName ?: "imported-model.gguf").let {
-            if (isModelFile(it)) it else "$it.gguf"
+        val name = sanitizeModelFileName(suggestedName)
+        val dir = modelsDir(context)
+        val dest = File(dir, name)
+        val dirPrefix = dir.canonicalPath.let { if (it.endsWith(File.separator)) it else it + File.separator }
+        if (!dest.canonicalPath.startsWith(dirPrefix)) {
+            throw SecurityException("Invalid model filename: $name")
         }
-        val dest = fileFor(context, name)
         val temp = File(dest.absolutePath + ".part")
         temp.delete()
         val input = context.contentResolver.openInputStream(uri) ?: throw RuntimeException("Cannot open file")

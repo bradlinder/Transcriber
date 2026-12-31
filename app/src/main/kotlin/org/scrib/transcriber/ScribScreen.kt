@@ -2376,15 +2376,25 @@ private fun FullScreenTranscriptScreen(
     var rediarizeProgress by remember { mutableStateOf(0f) }
     var rediarizeError by remember { mutableStateOf<String?>(null) }
 
-    val audioSource = remember(retainedAudioPath, sourceUri, running) {
-        if (running) null else RetainedAudioStore.resolveReadableAudio(context, retainedAudioPath, sourceUri)
+    var audioSource by remember(retainedAudioPath, sourceUri, running) {
+        mutableStateOf<RetainedAudioStore.AudioSource?>(null)
+    }
+    LaunchedEffect(retainedAudioPath, sourceUri, running) {
+        audioSource = if (running) {
+            null
+        } else {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                RetainedAudioStore.resolveReadableAudio(context, retainedAudioPath, sourceUri)
+            }
+        }
     }
     val playbackController = remember(context) { AudioPlaybackController(context) }
     val playbackState by playbackController.state.collectAsState()
 
     LaunchedEffect(audioSource) {
-        if (audioSource != null) {
-            playbackController.prepare(audioSource)
+        val currentSource = audioSource
+        if (currentSource != null) {
+            playbackController.prepare(currentSource)
         } else {
             playbackController.release()
         }
@@ -3689,12 +3699,12 @@ private fun HistoryEntryDialog(
     onUpdateEntry: (String, List<TranscriptSegment>) -> Unit,
     onUpdateColorize: (String, Boolean) -> Unit = { _, _ -> }
 ) {
-    var currentSegments by remember {
+    var currentSegments by remember(entry.id) {
         mutableStateOf(
             if (entry.segments.isNotEmpty()) entry.segments else parseTextToSegments(entry.text)
         )
     }
-    val undoStack = remember { mutableStateListOf<List<TranscriptSegment>>() }
+    val undoStack = remember(entry.id) { mutableStateListOf<List<TranscriptSegment>>() }
     var currentFormat by remember { mutableStateOf(TranscriptFormat.fromString(defaultExportFormat)) }
     var showTimestamps by remember { mutableStateOf(true) }
     var showSpeakers by remember { mutableStateOf(true) }

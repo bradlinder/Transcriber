@@ -46,4 +46,13 @@ class DownloadIntegrityTest {
         assertTrue(sha256HexRegex.matches(ModelCatalog.VAD_SHA256))
         assertTrue(sha256HexRegex.matches(ModelCatalog.SHERPA_VAD_SHA256))
     }
+
+    @Test
+    fun sanitizeModelFileNameStripsPathTraversalAndEnforcesExtension() {
+        assertEquals("evil.gguf", ModelManager.sanitizeModelFileName("../../evil.gguf"))
+        assertEquals("model.bin", ModelManager.sanitizeModelFileName("dir\\sub\\model.bin"))
+        assertEquals("imported-model.gguf", ModelManager.sanitizeModelFileName(null))
+        assertEquals("imported-model.gguf", ModelManager.sanitizeModelFileName("..."))
+        assertEquals("custom_name.gguf", ModelManager.sanitizeModelFileName("custom name"))
+    }
 }

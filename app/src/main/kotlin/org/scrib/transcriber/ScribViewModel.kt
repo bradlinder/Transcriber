@@ -115,8 +115,45 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx get() = getApplication<Application>()
     private fun str(id: Int, vararg args: Any): String = ctx.getString(id, *args)
 
-    private val _state = MutableStateFlow(build())
+    private val _state = MutableStateFlow(TranscriberUiState(
+        firstRun = false,
+        activeName = null,
+        standard = emptyList(),
+        sherpaRows = emptyList(),
+        sherpaBusy = false,
+        custom = emptyList(),
+        statusMsg = "",
+        statusError = false,
+        liveStats = true,
+        dictionaryEnabled = false,
+        benchmarkRuns = emptyList(),
+        benchmarkBatch = BenchmarkBatchState(),
+        benchmarkModelCount = 0,
+        history = emptyList(),
+        pinnedIds = emptySet(),
+        remoteHost = null
+    ))
     val state: StateFlow<TranscriberUiState> = _state
+
+    @Volatile private var benchmarkRunsCache: List<BenchmarkRun> = emptyList()
+    @Volatile private var retainedAudioBytesCache: Long = 0L
+    @Volatile private var voiceprintsCache: List<VoiceprintStore.VoiceProfile> = emptyList()
+
+    private fun refreshStorageCachesAsync() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val benchmarks = BenchmarkStore.load(ctx)
+            val summaries = TranscriptHistory.loadSummaries(ctx)
+            val retainedBytes = RetainedAudioStore.totalBytes(ctx)
+            val voiceprints = VoiceprintStore.load(ctx)
+            benchmarkRunsCache = benchmarks
+            historyCache = summaries
+            retainedAudioBytesCache = retainedBytes
+            voiceprintsCache = voiceprints
+            withContext(Dispatchers.Main) {
+                push()
+            }
+        }
+    }
 
     private fun push() { _state.value = build() }
 
@@ -186,10 +223,10 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
             statusMsg = statusMsg, statusError = statusError,
             liveStats = ModelManager.liveStats(ctx),
             dictionaryEnabled = Dictionary.isEnabled(ctx),
-            benchmarkRuns = BenchmarkStore.load(ctx),
+            benchmarkRuns = benchmarkRunsCache,
             benchmarkBatch = benchmarkBatch,
             benchmarkModelCount = if (BuildConfig.LOCAL_MODELS) installed.size + sherpaRows.size else 0,
-            history = history(),
+            history = historyCache.orEmpty(),
             pinnedIds = pinnedIds,
             remoteHost = EndpointPlugins.plugin
                 ?.takeIf { it.isActive(ctx) }
@@ -203,9 +240,9 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
             colorizeSpeakerLabels = ModelManager.colorizeSpeakerLabels(ctx),
             allowExternalService = ModelManager.allowExternalService(ctx),
             retainSourceAudio = ModelManager.retainSourceAudio(ctx),
-            retainedAudioBytes = RetainedAudioStore.totalBytes(ctx),
+            retainedAudioBytes = retainedAudioBytesCache,
             autoMatchVoiceprints = ModelManager.autoMatchVoiceprints(ctx),
-            voiceprints = VoiceprintStore.load(ctx)
+            voiceprints = voiceprintsCache
         )
     }
 
@@ -217,6 +254,7 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
     fun renameVoiceprint(id: String, newName: String) {
         viewModelScope.launch(Dispatchers.IO) {
             VoiceprintStore.rename(ctx, id, newName)
+            voiceprintsCache = VoiceprintStore.load(ctx)
             withContext(Dispatchers.Main) { push() }
         }
     }
@@ -224,6 +262,7 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteVoiceprint(id: String) {
         viewModelScope.launch(Dispatchers.IO) {
             VoiceprintStore.delete(ctx, id)
+            voiceprintsCache = VoiceprintStore.load(ctx)
             withContext(Dispatchers.Main) { push() }
         }
     }
@@ -271,7 +310,7 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
                 }.onFailure { err ->
                     Toast.makeText(ctx, err.message ?: "Failed to save voiceprint", Toast.LENGTH_SHORT).show()
                 }
-                push()
+                refreshStorageCachesAsync()
                 onComplete(result)
             }
         }
@@ -290,8 +329,9 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
     fun clearRetainedAudio() {
         viewModelScope.launch(Dispatchers.IO) {
             RetainedAudioStore.clearAll(ctx)
+            retainedAudioBytesCache = 0L
             withContext(Dispatchers.Main) {
-                toast(R.string.transcript_saved)
+                Toast.makeText(ctx, "Retained audio cleared.", Toast.LENGTH_SHORT).show()
                 push()
             }
         }
@@ -552,38 +592,46 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
         val currentBatch = BatchQueueManager.state.value
         if (currentBatch.running || currentBatch.items.isEmpty()) return
 
+        val batchCancel = CancellationToken()
+        BatchQueueManager.attachCancellation(batchCancel)
         BatchQueueManager.setRunning(true)
-        viewModelScope.launch(Dispatchers.IO) {
-            val items = BatchQueueManager.state.value.items
-            for ((idx, item) in items.withIndex()) {
-                if (item.status == BatchItemStatus.COMPLETED) continue
+        TranscriptionForegroundService.start(ctx)
+        BatchQueueManager.batchScope.launch {
+            try {
+                val items = BatchQueueManager.state.value.items
+                for ((idx, item) in items.withIndex()) {
+                    if (batchCancel.isCancelled) break
+                    if (item.status == BatchItemStatus.COMPLETED) continue
 
-                BatchQueueManager.setCurrentIndex(idx)
-                BatchQueueManager.updateItemStatus(item.id, BatchItemStatus.PROCESSING, percent = 5)
+                    BatchQueueManager.setCurrentIndex(idx)
+                    BatchQueueManager.updateItemStatus(item.id, BatchItemStatus.PROCESSING, percent = 5)
 
-                try {
-                    val runResult = executeSingleBatchItem(item.id, item.uri, item.fileName)
-                    if (runResult != null) {
-                        BatchQueueManager.updateItemStatus(
-                            item.id,
-                            BatchItemStatus.COMPLETED,
-                            percent = 100,
-                            resultText = runResult.text,
-                            segments = runResult.segments
-                        )
-                        TranscriptHistory.save(ctx, runResult)
-                    } else {
-                        BatchQueueManager.updateItemStatus(item.id, BatchItemStatus.FAILED, error = "Transcription failed")
+                    try {
+                        val runResult = executeSingleBatchItem(item.id, item.uri, item.fileName)
+                        if (batchCancel.isCancelled) break
+                        if (runResult != null) {
+                            BatchQueueManager.updateItemStatus(
+                                item.id,
+                                BatchItemStatus.COMPLETED,
+                                percent = 100,
+                                resultText = runResult.text,
+                                segments = runResult.segments
+                            )
+                            TranscriptHistory.save(ctx, runResult)
+                        } else {
+                            BatchQueueManager.updateItemStatus(item.id, BatchItemStatus.FAILED, error = "Transcription failed")
+                        }
+                    } catch (e: Throwable) {
+                        android.util.Log.e("ScribViewModel", "Batch item ${item.fileName} error: ${e.message}", e)
+                        BatchQueueManager.updateItemStatus(item.id, BatchItemStatus.FAILED, error = e.message ?: "Failed")
                     }
-                } catch (e: Throwable) {
-                    android.util.Log.e("ScribViewModel", "Batch item ${item.fileName} error: ${e.message}", e)
-                    BatchQueueManager.updateItemStatus(item.id, BatchItemStatus.FAILED, error = e.message ?: "Failed")
                 }
+            } finally {
+                BatchQueueManager.attachCancellation(null)
+                BatchQueueManager.setRunning(false)
+                refreshStorageCachesAsync()
+                refreshActiveHistorySearch()
             }
-            BatchQueueManager.setRunning(false)
-            historyCache = TranscriptHistory.loadSummaries(ctx)
-            refreshActiveHistorySearch()
-            push()
         }
     }
 
@@ -705,6 +753,7 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refresh() {
         push()
+        refreshStorageCachesAsync()
     }
 
     fun addCustom(url: String) {
@@ -779,12 +828,14 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         TranscriptionRun.restore(ctx)
+        push()
+        refreshStorageCachesAsync()
         viewModelScope.launch(Dispatchers.IO) {
             BatchQueueManager.restore(ctx)
             TranscriptionCheckpoint.pruneStale(ctx)
         }
         viewModelScope.launch {
-            BenchmarkStore.revisions.collect { push() }
+            BenchmarkStore.revisions.collect { refreshStorageCachesAsync() }
         }
         viewModelScope.launch {
             BenchmarkRunner.state.collect {
@@ -1143,10 +1194,15 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
         if (_openedHistoryEntry.value?.id == id) {
             _openedHistoryEntry.value = null
         }
-        TranscriptHistory.delete(ctx, id)
-        historyCache = null
-        refreshActiveHistorySearch()
-        push()
+        viewModelScope.launch(Dispatchers.IO) {
+            TranscriptHistory.delete(ctx, id)
+            historyCache = TranscriptHistory.loadSummaries(ctx)
+            retainedAudioBytesCache = RetainedAudioStore.totalBytes(ctx)
+            withContext(Dispatchers.Main) {
+                refreshActiveHistorySearch()
+                push()
+            }
+        }
     }
 
     fun deleteHistoryEntries(ids: Set<String>) {

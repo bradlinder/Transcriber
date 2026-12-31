@@ -2,10 +2,14 @@ package org.scrib.transcriber
 
 import android.content.Context
 import android.net.Uri
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.concurrent.Executors
 
 enum class BatchItemStatus {
     QUEUED,
@@ -38,8 +42,23 @@ object BatchQueueManager {
     private val _state = MutableStateFlow(BatchBatchState())
     val state: StateFlow<BatchBatchState> = _state.asStateFlow()
 
+    internal val batchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val persistExecutor = Executors.newSingleThreadExecutor()
+
     @Volatile
     private var appContext: Context? = null
+
+    @Volatile
+    private var activeCancellation: CancellationToken? = null
+
+    fun attachCancellation(token: CancellationToken?) {
+        activeCancellation = token
+    }
+
+    fun cancel() {
+        activeCancellation?.cancel()
+        _state.update { it.copy(running = false) }
+    }
 
     fun restore(context: Context) {
         val app = context.applicationContext
@@ -57,7 +76,11 @@ object BatchQueueManager {
     }
 
     private fun persist(items: List<BatchItem>) {
-        appContext?.let { BatchQueueStore.save(it, items) }
+        val ctx = appContext ?: return
+        val snapshot = items.toList()
+        persistExecutor.execute {
+            BatchQueueStore.save(ctx, snapshot)
+        }
     }
 
     fun setItems(items: List<BatchItem>) {
@@ -121,6 +144,9 @@ object BatchQueueManager {
 
     fun clear() {
         _state.value = BatchBatchState()
-        appContext?.let { BatchQueueStore.clear(it) }
+        val ctx = appContext ?: return
+        persistExecutor.execute {
+            BatchQueueStore.clear(ctx)
+        }
     }
 }

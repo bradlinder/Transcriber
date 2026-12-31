@@ -132,13 +132,22 @@ object RetainedAudioStore {
             }.getOrNull()
         }
 
+    internal fun isPathInsideDirectory(candidatePath: String, directory: File): Boolean {
+        return runCatching {
+            val root = directory.canonicalPath
+            val rootPrefix = if (root.endsWith(File.separator)) root else root + File.separator
+            File(candidatePath).canonicalPath.startsWith(rootPrefix)
+        }.getOrDefault(false)
+    }
+
     fun deleteIfManaged(context: Context, path: String?) {
         if (path.isNullOrBlank()) return
         runCatching {
-            val root = dir(context).canonicalPath
-            val target = File(path)
-            if (target.canonicalPath.startsWith(root) && target.isFile) {
-                target.delete()
+            if (isPathInsideDirectory(path, dir(context))) {
+                val target = File(path)
+                if (target.isFile) {
+                    target.delete()
+                }
             }
         }
     }
