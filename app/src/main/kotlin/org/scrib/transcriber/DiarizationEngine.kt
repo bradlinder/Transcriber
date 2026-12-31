@@ -564,19 +564,78 @@ object DiarizationEngine {
                 allSpans.add(DiarSpan(shortChunk.startMs, shortChunk.endMs, "Cluster_$assignedCluster"))
             }
 
-            // Sort spans chronologically and assign canonical Speaker 1, Speaker 2 labels
+            // Sort spans chronologically and assign matched voiceprint names or canonical Speaker 1, Speaker 2 labels
+            val matchedByCluster = if (ModelManager.autoMatchVoiceprints(context)) {
+                val profiles = VoiceprintStore.load(context)
+                VoiceprintStore.matchClustersToProfiles(centroids, profiles)
+            } else {
+                emptyMap()
+            }
+
             allSpans.sortBy { it.startMs }
             val labelMap = mutableMapOf<String, String>()
             var speakerCounter = 1
             for (span in allSpans) {
                 if (!labelMap.containsKey(span.speaker)) {
-                    labelMap[span.speaker] = "Speaker ${speakerCounter++}"
+                    val clusterId = span.speaker.removePrefix("Cluster_").toIntOrNull()
+                    val matchedName = if (clusterId != null) matchedByCluster[clusterId] else null
+                    labelMap[span.speaker] = matchedName ?: "Speaker ${speakerCounter++}"
                 }
             }
 
             allSpans.map { span ->
                 span.copy(speaker = labelMap[span.speaker] ?: "Speaker 1")
             }
+        }
+    }
+
+    suspend fun extractSpeakerCentroid(
+        context: Context,
+        audio: DecodedAudio,
+        sampleRate: Int = 16000,
+        segments: List<TranscriptSegment>,
+        speakerName: String
+    ): Pair<FloatArray, Int>? = withContext(Dispatchers.Default) {
+        val targetSpeaker = speakerName.trim()
+        if (targetSpeaker.isEmpty() || audio.sampleCount == 0) return@withContext null
+        val modelPath = ModelManager.wespeakerModelPath(context) ?: return@withContext null
+        if (!File(modelPath).exists()) return@withContext null
+
+        val matching = segments.filter { it.speaker.trim().equals(targetSpeaker, ignoreCase = true) }
+        if (matching.isEmpty()) return@withContext null
+
+        val longTurns = matching.filter { (it.endMs - it.startMs) >= 800L }
+            .sortedByDescending { it.endMs - it.startMs }
+            .take(12)
+        val turnsToUse = if (longTurns.isNotEmpty()) longTurns else matching.take(6)
+
+        val totalSamples = audio.sampleCount
+        DiarizationSessionCache.registerMemoryCallbacks(context)
+        DiarizationSessionCache.withSession(modelPath) { session, env ->
+            val highpass = HighpassFilter85Hz()
+            var rawScratch = FloatArray(0)
+            var normScratch = FloatArray(0)
+            val subWindowScratch = FloatArray((1.5f * sampleRate).toInt().coerceAtLeast(FRAME_LEN))
+            val embeddings = ArrayList<FloatArray>(turnsToUse.size)
+
+            for (turn in turnsToUse) {
+                val startSample = ((turn.startMs * sampleRate) / 1000L).toInt().coerceIn(0, totalSamples)
+                val endSample = ((turn.endMs * sampleRate) / 1000L).toInt().coerceIn(startSample, totalSamples)
+                val length = endSample - startSample
+                if (length < FRAME_LEN) continue
+                if (rawScratch.size < length) {
+                    rawScratch = FloatArray(length)
+                    normScratch = FloatArray(length)
+                }
+                val readLen = audio.readSlice(startSample, length, rawScratch)
+                if (readLen < FRAME_LEN) continue
+                val normLen = prepareAudioChunkInto(rawScratch, readLen, highpass, normScratch)
+                val emb = extractSegmentEmbedding(session, env, normScratch, sampleRate, normLen, subWindowScratch)
+                if (emb != null) {
+                    embeddings.add(emb)
+                }
+            }
+            if (embeddings.isEmpty()) null else computeCentroid(embeddings) to embeddings.size
         }
     }
 

@@ -64,7 +64,9 @@ data class TranscriberUiState(
     val colorizeSpeakerLabels: Boolean = false,
     val allowExternalService: Boolean = false,
     val retainSourceAudio: Boolean = false,
-    val retainedAudioBytes: Long = 0L
+    val retainedAudioBytes: Long = 0L,
+    val autoMatchVoiceprints: Boolean = false,
+    val voiceprints: List<VoiceprintStore.VoiceProfile> = emptyList()
 )
 
 // A take in progress: how long it has been running and the recent microphone levels the meter
@@ -201,8 +203,78 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
             colorizeSpeakerLabels = ModelManager.colorizeSpeakerLabels(ctx),
             allowExternalService = ModelManager.allowExternalService(ctx),
             retainSourceAudio = ModelManager.retainSourceAudio(ctx),
-            retainedAudioBytes = RetainedAudioStore.totalBytes(ctx)
+            retainedAudioBytes = RetainedAudioStore.totalBytes(ctx),
+            autoMatchVoiceprints = ModelManager.autoMatchVoiceprints(ctx),
+            voiceprints = VoiceprintStore.load(ctx)
         )
+    }
+
+    fun setAutoMatchVoiceprints(enabled: Boolean) {
+        ModelManager.setAutoMatchVoiceprints(ctx, enabled)
+        push()
+    }
+
+    fun renameVoiceprint(id: String, newName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            VoiceprintStore.rename(ctx, id, newName)
+            withContext(Dispatchers.Main) { push() }
+        }
+    }
+
+    fun deleteVoiceprint(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            VoiceprintStore.delete(ctx, id)
+            withContext(Dispatchers.Main) { push() }
+        }
+    }
+
+    fun enrollSpeakerVoiceprint(
+        segments: List<TranscriptSegment>,
+        speakerName: String,
+        profileName: String,
+        retainedAudioPath: String?,
+        sourceUri: Uri?,
+        sourceMediaName: String,
+        onComplete: (Result<VoiceprintStore.VoiceProfile>) -> Unit = {}
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                val source = RetainedAudioStore.resolveReadableAudio(ctx, retainedAudioPath, sourceUri)
+                    ?: throw IllegalStateException("Source audio is unavailable to enroll this speaker.")
+                val pfd = RetainedAudioStore.openFileDescriptor(ctx, source)
+                    ?: throw IllegalStateException("Could not open source audio file.")
+                val decoded = try {
+                    AudioDecoder.decodeToPcm16kMono(pfd, CancellationToken(), ctx.cacheDir)
+                } finally {
+                    try { pfd.close() } catch (_: Throwable) {}
+                }
+                val (centroid, sampleCount) = decoded.use { audio ->
+                    DiarizationEngine.extractSpeakerCentroid(ctx, audio, 16000, segments, speakerName)
+                } ?: throw IllegalStateException("Could not extract voiceprint for $speakerName.")
+
+                val hadProfiles = VoiceprintStore.load(ctx).isNotEmpty()
+                val saved = VoiceprintStore.enrollOrUpdate(
+                    context = ctx,
+                    name = profileName,
+                    vector = centroid,
+                    sampleCount = sampleCount,
+                    sourceMedia = sourceMediaName
+                ) ?: throw IllegalStateException("Could not save voiceprint.")
+                if (!hadProfiles) {
+                    ModelManager.setAutoMatchVoiceprints(ctx, true)
+                }
+                saved
+            }
+            withContext(Dispatchers.Main) {
+                result.onSuccess { profile ->
+                    Toast.makeText(ctx, "Saved voiceprint for ${profile.name}", Toast.LENGTH_SHORT).show()
+                }.onFailure { err ->
+                    Toast.makeText(ctx, err.message ?: "Failed to save voiceprint", Toast.LENGTH_SHORT).show()
+                }
+                push()
+                onComplete(result)
+            }
+        }
     }
 
     fun setAllowExternalService(enabled: Boolean) {

@@ -118,6 +118,19 @@ class MainActivity : ComponentActivity() {
                         onAllowExternalServiceChange = vm::setAllowExternalService,
                         onRetainSourceAudioChange = vm::setRetainSourceAudio,
                         onClearRetainedAudio = vm::clearRetainedAudio,
+                        onAutoMatchVoiceprintsChange = vm::setAutoMatchVoiceprints,
+                        onRenameVoiceprint = vm::renameVoiceprint,
+                        onDeleteVoiceprint = vm::deleteVoiceprint,
+                        onEnrollVoiceprint = { segments, speakerName, profileName, retainedPath, sourceUri, mediaName ->
+                            vm.enrollSpeakerVoiceprint(
+                                segments = segments,
+                                speakerName = speakerName,
+                                profileName = profileName,
+                                retainedAudioPath = retainedPath,
+                                sourceUri = sourceUri,
+                                sourceMediaName = mediaName
+                            )
+                        },
                         onRediarize = vm::rediarizeSegments,
                         onToggleColorizeSpeakers = vm::toggleTranscriptColorizeSpeakers,
                         onImportSherpa = vm::importSherpa,

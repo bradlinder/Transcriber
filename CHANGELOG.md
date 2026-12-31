@@ -4,6 +4,11 @@ Completed releases and historical roadmap milestones moved from `roadmap.md` to 
 
 ---
 
+## v0.93 — Optional Saved Speaker Voiceprints (Priority 73)
+- **Voiceprint Store & RTVS3-Compatible Schema (`VoiceprintStore.kt`):** Added atomic `files/voice_profiles.json` storage (excluded from cloud backups in `backup_rules.xml` / `data_extraction_rules.xml`) using an RTVS3-aligned JSON schema tagged with `"model": "wespeaker_campp_512"` so incompatible desktop embeddings are safely ignored. Implemented L2-normalized centroid blending and threshold- (`0.55f`) + margin- (`0.05f`) gated greedy 1-to-1 cluster matching.
+- **Post-Clustering Matching & Speaker Enrollment (`DiarizationEngine.kt`, `ModelManager.kt`, `ScribViewModel.kt`):** Applied optional voiceprint matching after AHC clustering (preserving all core 3s–6s CAM++ window parameters) and added `extractSpeakerCentroid(...)` + `enrollSpeakerVoiceprint(...)` to enroll or update speakers from retained audio.
+- **Voiceprints Management UI (`VoiceprintsSettingCard.kt`, `ScribScreen.kt`, `MainActivity.kt`):** Added an opt-in `"Auto-Match Saved Voiceprints"` Settings toggle with a profile management dialog (rename/delete) and a `"Save Voiceprint"` action in `SpeakerActionDialog` when source audio is available. Added unit tests in `VoiceprintStoreTest.kt`.
+
 ## v0.92 — Checkpointed Transcription & Persistent Batch Queue (Priority 72)
 - **Per-Window Transcription Checkpoints (`TranscriptionCheckpoint.kt`):** Added atomic per-window checkpoint persistence (`files/checkpoints/<sha256>.json`, excluded from cloud backups in `backup_rules.xml` / `data_extraction_rules.xml`) keyed by source, model, decoded sample count, and total window count. Checkpoints automatically validate on resume, clear on completion or cancellation, and prune stale files older than 7 days.
 - **GGML & Sherpa Resume Support (`TranscriptionEngine.kt`, `GgmlTranscriptionEngine.kt`, `SherpaTranscriptionEngine.kt`, `TranscriptionRun.kt`):** Added optional `checkpointKey` support across both engines so interrupted multi-window transcriptions resume from the last completed window with carried-over prompt context and partial segments (disabled for benchmarks).

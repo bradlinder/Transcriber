@@ -553,6 +553,14 @@ object ModelManager {
     private const val KEY_COLORIZE_SPEAKER_LABELS = "colorizeSpeakerLabels"
     private const val KEY_ALLOW_EXTERNAL_SERVICE = "allowExternalService"
     private const val KEY_RETAIN_SOURCE_AUDIO = "retainSourceAudio"
+    private const val KEY_AUTO_MATCH_VOICEPRINTS = "autoMatchVoiceprints"
+
+    fun autoMatchVoiceprints(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_AUTO_MATCH_VOICEPRINTS, false)
+
+    fun setAutoMatchVoiceprints(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_AUTO_MATCH_VOICEPRINTS, enabled).apply()
+    }
 
     fun retainSourceAudio(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_RETAIN_SOURCE_AUDIO, false)

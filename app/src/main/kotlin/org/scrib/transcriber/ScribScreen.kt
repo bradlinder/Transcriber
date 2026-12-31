@@ -208,6 +208,10 @@ fun TranscriberScreen(
     onAllowExternalServiceChange: (Boolean) -> Unit = {},
     onRetainSourceAudioChange: (Boolean) -> Unit = {},
     onClearRetainedAudio: () -> Unit = {},
+    onAutoMatchVoiceprintsChange: (Boolean) -> Unit = {},
+    onRenameVoiceprint: (String, String) -> Unit = { _, _ -> },
+    onDeleteVoiceprint: (String) -> Unit = {},
+    onEnrollVoiceprint: ((List<TranscriptSegment>, String, String, String?, Uri?, String) -> Unit)? = null,
     onRediarize: ((List<TranscriptSegment>, String?, Uri?, String, String, (Float) -> Unit, (Result<List<TranscriptSegment>>) -> Unit) -> Unit)? = null,
     onRenameSpeaker: (String, String) -> Unit = { _, _ -> },
     onRenameSpeakerInstance: (Int, String) -> Unit = { _, _ -> },
@@ -350,6 +354,9 @@ fun TranscriberScreen(
                         onAllowExternalServiceChange = onAllowExternalServiceChange,
                         onRetainSourceAudioChange = onRetainSourceAudioChange,
                         onClearRetainedAudio = onClearRetainedAudio,
+                        onAutoMatchVoiceprintsChange = onAutoMatchVoiceprintsChange,
+                        onRenameVoiceprint = onRenameVoiceprint,
+                        onDeleteVoiceprint = onDeleteVoiceprint,
                         onToggleStandard = {
                             val next = !modelsExpanded
                             modelsExpanded = next
@@ -500,6 +507,7 @@ fun TranscriberScreen(
                 defaultExpectedSpeakersKey = state.expectedSpeakersKey,
                 defaultSensitivityKey = state.diarizationSensitivityKey,
                 onRediarize = onRediarize,
+                onEnrollVoiceprint = onEnrollVoiceprint,
                 onOpenBatchQueue = { showBatchDialog = true }
             )
         }
@@ -513,6 +521,7 @@ fun TranscriberScreen(
             defaultExpectedSpeakersKey = state.expectedSpeakersKey,
             defaultSensitivityKey = state.diarizationSensitivityKey,
             onRediarize = onRediarize,
+            onEnrollVoiceprint = onEnrollVoiceprint,
             onClose = onCloseHistoryEntry,
             onSaveFile = { uri, format, segments, showTimestamps, showSpeakers, colorizeSpeakers, text ->
                 onSaveHistoryFile(entry.id, uri, text, format, segments, showTimestamps, showSpeakers, colorizeSpeakers, entry.fileName)
@@ -828,6 +837,9 @@ private fun SettingsTab(
     onAllowExternalServiceChange: (Boolean) -> Unit = {},
     onRetainSourceAudioChange: (Boolean) -> Unit = {},
     onClearRetainedAudio: () -> Unit = {},
+    onAutoMatchVoiceprintsChange: (Boolean) -> Unit = {},
+    onRenameVoiceprint: (String, String) -> Unit = { _, _ -> },
+    onDeleteVoiceprint: (String) -> Unit = {},
     onOpenDictionary: () -> Unit,
     onOpenBenchmarks: () -> Unit,
     onSelfTest: () -> Unit,
@@ -985,6 +997,23 @@ private fun SettingsTab(
                 onToggle = onRetainSourceAudioChange,
                 onClear = onClearRetainedAudio
             )
+        }
+        item {
+            var showManageVoiceprints by remember { mutableStateOf(false) }
+            VoiceprintsSettingCard(
+                enabled = state.autoMatchVoiceprints,
+                profileCount = state.voiceprints.size,
+                onToggle = onAutoMatchVoiceprintsChange,
+                onManage = { showManageVoiceprints = true }
+            )
+            if (showManageVoiceprints) {
+                VoiceprintsManageDialog(
+                    profiles = state.voiceprints,
+                    onDismiss = { showManageVoiceprints = false },
+                    onRename = onRenameVoiceprint,
+                    onDelete = onDeleteVoiceprint
+                )
+            }
         }
     }
 }
@@ -1722,7 +1751,8 @@ private fun SpeakerActionDialog(
     onRenameInstance: (Int, String) -> Unit,
     onRenameAll: (oldName: String, newName: String) -> Unit,
     onDeleteLabel: (Int) -> Unit,
-    onInsertLabel: (Int, String) -> Unit
+    onInsertLabel: (Int, String) -> Unit,
+    onEnrollVoiceprint: ((profileName: String) -> Unit)? = null
 ) {
     var speakerInput by remember { mutableStateOf(initialSpeaker) }
     val knownSpeakers = remember(segments) { segments.uniqueSpeakers() }
@@ -1829,6 +1859,19 @@ private fun SpeakerActionDialog(
                 }
 
                 if (initialSpeaker.isNotBlank()) {
+                    if (onEnrollVoiceprint != null) {
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = {
+                                val targetName = speakerInput.trim().ifBlank { initialSpeaker }
+                                onEnrollVoiceprint(targetName)
+                                onDismiss()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Save Voiceprint", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
                     Spacer(Modifier.height(12.dp))
                     OutlinedButton(
                         onClick = {
@@ -2317,6 +2360,7 @@ private fun FullScreenTranscriptScreen(
     defaultSensitivityKey: String = "normal",
     onRediarize: ((List<TranscriptSegment>, String?, Uri?, String, String, (Float) -> Unit, (Result<List<TranscriptSegment>>) -> Unit) -> Unit)? = null,
     onApplyRediarizedSegments: ((List<TranscriptSegment>) -> Unit)? = null,
+    onEnrollVoiceprint: ((List<TranscriptSegment>, String, String, String?, Uri?, String) -> Unit)? = null,
     onSaveToHistory: (() -> Unit)? = null,
     onOpenBatchQueue: (() -> Unit)? = null
 ) {
@@ -2560,7 +2604,21 @@ private fun FullScreenTranscriptScreen(
             onRenameInstance = onRenameSpeakerInstance,
             onRenameAll = onRenameSpeaker,
             onDeleteLabel = onDeleteSpeakerLabel,
-            onInsertLabel = onInsertSpeakerLabel
+            onInsertLabel = onInsertSpeakerLabel,
+            onEnrollVoiceprint = if (block.speaker.isNotBlank() && audioSource != null && onEnrollVoiceprint != null) {
+                { profileName ->
+                    onEnrollVoiceprint(
+                        segments,
+                        block.speaker,
+                        profileName,
+                        retainedAudioPath,
+                        sourceUri,
+                        title
+                    )
+                }
+            } else {
+                null
+            }
         )
     }
 
@@ -3548,6 +3606,7 @@ private fun TranscriptionDialog(
     defaultExpectedSpeakersKey: String = "auto",
     defaultSensitivityKey: String = "normal",
     onRediarize: ((List<TranscriptSegment>, String?, Uri?, String, String, (Float) -> Unit, (Result<List<TranscriptSegment>>) -> Unit) -> Unit)? = null,
+    onEnrollVoiceprint: ((List<TranscriptSegment>, String, String, String?, Uri?, String) -> Unit)? = null,
     onOpenBatchQueue: (() -> Unit)? = null
 ) {
     val undoStack = remember { mutableStateListOf<List<TranscriptSegment>>() }
@@ -3605,6 +3664,7 @@ private fun TranscriptionDialog(
         defaultExpectedSpeakersKey = defaultExpectedSpeakersKey,
         defaultSensitivityKey = defaultSensitivityKey,
         onRediarize = onRediarize,
+        onEnrollVoiceprint = onEnrollVoiceprint,
         onApplyRediarizedSegments = { newSegments ->
             pushUndoAndApply {
                 TranscriptionRun.setSegments(newSegments)
@@ -3623,6 +3683,7 @@ private fun HistoryEntryDialog(
     defaultExpectedSpeakersKey: String = "auto",
     defaultSensitivityKey: String = "normal",
     onRediarize: ((List<TranscriptSegment>, String?, Uri?, String, String, (Float) -> Unit, (Result<List<TranscriptSegment>>) -> Unit) -> Unit)? = null,
+    onEnrollVoiceprint: ((List<TranscriptSegment>, String, String, String?, Uri?, String) -> Unit)? = null,
     onClose: () -> Unit,
     onSaveFile: (Uri, TranscriptFormat, List<TranscriptSegment>, Boolean, Boolean, Boolean, String) -> Unit,
     onUpdateEntry: (String, List<TranscriptSegment>) -> Unit,
@@ -3711,6 +3772,7 @@ private fun HistoryEntryDialog(
         defaultExpectedSpeakersKey = defaultExpectedSpeakersKey,
         defaultSensitivityKey = defaultSensitivityKey,
         onRediarize = onRediarize,
+        onEnrollVoiceprint = onEnrollVoiceprint,
         onApplyRediarizedSegments = { newSegments ->
             pushUndoAndApply(newSegments)
         }

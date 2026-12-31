@@ -5,10 +5,10 @@ Transcriber is an offline-first, privacy-focused Android application designed fo
 
 ---
 
-## 2. Current Release (`v0.92`)
+## 2. Current Release (`v0.93`)
 - **Native C++ & ONNX Engines:** On-device ASR via `transcribe.cpp` / `whisper.cpp` / `ggml` (plus optional `sherpa-onnx` in `max` builds) and speaker diarization via WeSpeaker CAM++ ONNX.
 - **Readable Transcript Formatting:** Sentence-boundary paragraph breaking (configurable 20–200 word threshold), `[MM:SS]` / `[HH:MM:SS]` time markers, optional accessible speaker colorization, and OpenXML `.docx` export alongside `.txt`, `.srt`, `.vtt`, and `.lrc`.
-- **Completed Release History:** All completed milestones (Priorities 1–72) have been archived in [`CHANGELOG.md`](CHANGELOG.md).
+- **Completed Release History:** All completed milestones (Priorities 1–73) have been archived in [`CHANGELOG.md`](CHANGELOG.md).
 
 ---
 
@@ -51,10 +51,7 @@ Run one of the commands below in your local repo root on your PC to copy the Bas
 - *(No active Phase 2 items — Priorities 67–69 shipped in `v0.89`–`v0.90`.)*
 
 ### Phase 3: Major Workflow Features
-- [ ] **Priority 73 — Optional Saved Speaker Voiceprints** `[Antigravity Recommended]`
-  - Allow enrolling known speaker embeddings for automatic speaker naming across interviews.
-  - *Mitigation:* Treat enrolled embeddings as a separate post-clustering or threshold-gated matching step (never distorting core 3s–6s CAM++ window parameters or forcing weak matches on unknown speakers).
-  - *Environment note:* Requires real-world multi-interview voice testing and threshold tuning on-device.
+- *(No active Phase 3 items — Priorities 70–73 shipped in `v0.91`–`v0.93`.)*
 
 ---
 
