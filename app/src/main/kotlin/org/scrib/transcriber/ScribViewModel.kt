@@ -538,7 +538,8 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
                         val scaledPct = (pct * 0.65f).toInt()
                         BatchQueueManager.updateItemStatus(itemId, BatchItemStatus.PROCESSING, percent = scaledPct)
                     },
-                    onPartial = {}
+                    onPartial = {},
+                    checkpointKey = "${uri}|$fileName"
                 )
             } catch (e: Throwable) {
                 android.util.Log.e("ScribViewModel", "Single batch ASR error for $fileName: ${e.message}", e)
@@ -706,6 +707,10 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         TranscriptionRun.restore(ctx)
+        viewModelScope.launch(Dispatchers.IO) {
+            BatchQueueManager.restore(ctx)
+            TranscriptionCheckpoint.pruneStale(ctx)
+        }
         viewModelScope.launch {
             BenchmarkStore.revisions.collect { push() }
         }

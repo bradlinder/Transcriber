@@ -206,7 +206,8 @@ object TranscriptionRun {
                                 modelMemoryDeltaMb = metrics.modelMemoryDeltaMb
                             }
                         }
-                    }
+                    },
+                    checkpointKey = if (persistTranscript) "${source ?: uri}|$name" else null
                 )
 
                 val rawDiarized = try {

@@ -4,6 +4,11 @@ Completed releases and historical roadmap milestones moved from `roadmap.md` to 
 
 ---
 
+## v0.92 — Checkpointed Transcription & Persistent Batch Queue (Priority 72)
+- **Per-Window Transcription Checkpoints (`TranscriptionCheckpoint.kt`):** Added atomic per-window checkpoint persistence (`files/checkpoints/<sha256>.json`, excluded from cloud backups in `backup_rules.xml` / `data_extraction_rules.xml`) keyed by source, model, decoded sample count, and total window count. Checkpoints automatically validate on resume, clear on completion or cancellation, and prune stale files older than 7 days.
+- **GGML & Sherpa Resume Support (`TranscriptionEngine.kt`, `GgmlTranscriptionEngine.kt`, `SherpaTranscriptionEngine.kt`, `TranscriptionRun.kt`):** Added optional `checkpointKey` support across both engines so interrupted multi-window transcriptions resume from the last completed window with carried-over prompt context and partial segments (disabled for benchmarks).
+- **Persistent Batch Queue (`BatchQueueStore.kt`, `BatchQueueManager.kt`, `ScribViewModel.kt`):** Persisted `BatchQueueManager` queue state atomically to `files/batch_queue.json`, restoring queued/completed/failed items across process restarts and resetting any interrupted `PROCESSING` item back to `QUEUED`. Added unit tests in `TranscriptionCheckpointTest.kt`.
+
 ## v0.91 — Synchronized Audio Playback, Tap-to-Seek & Fast Re-Diarization (Priorities 70 & 71)
 - **Opt-In Bounded Audio Retention (`RetainedAudioStore.kt`, `RetainAudioSettingCard.kt`, `ModelManager.kt`):** Added opt-in local source audio retention (default `false`, capped at 10 recent recordings / 250 MB, excluded from cloud backups in `backup_rules.xml` / `data_extraction_rules.xml`) with automatic oldest-file pruning and a Settings toggle + Clear button.
 - **Synchronized Mini-Player & Tap-to-Seek (`AudioPlaybackController.kt`, `AudioMiniPlayerBar.kt`, `ScribScreen.kt`):** Added a `MediaPlayer` + `AudioFocusRequest` playback controller with lifecycle pause/release cleanup, an in-app mini-player bar (`-5s` / Play-Pause / `+5s` / scrub slider), clickable `[MM:SS]` timestamp pills to jump straight to any turn, and active-block highlighting during playback.

@@ -76,7 +76,8 @@ class GgmlTranscriptionEngine(private val appContext: Context) : TranscriptionEn
         cancellation: CancellationToken,
         onProgress: (Int) -> Unit,
         onPartial: (String) -> Unit,
-        onMetrics: (TranscriptionMetrics) -> Unit
+        onMetrics: (TranscriptionMetrics) -> Unit,
+        checkpointKey: String?
     ): List<TranscriptSegment> {
         if (cancellation.isCancelled) {
             throw CancelledException()
@@ -114,7 +115,8 @@ class GgmlTranscriptionEngine(private val appContext: Context) : TranscriptionEn
                     modelPssMb = metrics.modelPssMb
                     modelMemoryDeltaMb = metrics.modelMemoryDeltaMb
                     onMetrics(metrics)
-                }
+                },
+                checkpointKey = checkpointKey
             )
         } finally {
             onMetrics(
@@ -161,7 +163,8 @@ class GgmlTranscriptionEngine(private val appContext: Context) : TranscriptionEn
         cancellation: CancellationToken,
         onProgress: (Int) -> Unit,
         onPartial: (String) -> Unit,
-        onModelLoad: (TranscriptionMetrics) -> Unit
+        onModelLoad: (TranscriptionMetrics) -> Unit,
+        checkpointKey: String? = null
     ): List<TranscriptSegment> {
         val abort = TranscribeAbort.create()
         cancellation.onCancel { abort.cancel() }
@@ -188,7 +191,9 @@ class GgmlTranscriptionEngine(private val appContext: Context) : TranscriptionEn
             val window = windowSamples(info)
             if (window in 1 until audio.sampleCount) {
                 return transcribeWindows(
-                    live, info, audio, window, language, abort, cancellation, onProgress, onPartial
+                    live, info, audio, window, language, abort, cancellation, onProgress, onPartial,
+                    checkpointKey = checkpointKey,
+                    modelKey = activeKey
                 )
             }
             onProgress(0)
@@ -221,14 +226,45 @@ class GgmlTranscriptionEngine(private val appContext: Context) : TranscriptionEn
         abort: TranscribeAbort,
         cancellation: CancellationToken,
         onProgress: (Int) -> Unit,
-        onPartial: (String) -> Unit
+        onPartial: (String) -> Unit,
+        checkpointKey: String? = null,
+        modelKey: String = ""
     ): List<TranscriptSegment> {
         val windowPlan = planAcousticWindows(audio, window)
         val segments = ArrayList<TranscriptSegment>(windowPlan.size)
         val cumulative = StringBuilder()
         var previousPrompt: String? = null
-        for ((offset, length) in windowPlan) {
+        val useCheckpoints = !checkpointKey.isNullOrBlank() && windowPlan.size >= 2
+        val jobId = if (useCheckpoints) {
+            TranscriptionCheckpoint.jobIdFor(checkpointKey!!, modelKey, audio.sampleCount, windowPlan.size)
+        } else {
+            null
+        }
+        var startIndex = 0
+        if (useCheckpoints && jobId != null) {
+            val existing = TranscriptionCheckpoint.load(
+                appContext,
+                checkpointKey!!,
+                modelKey,
+                audio.sampleCount,
+                windowPlan.size
+            )
+            if (existing != null) {
+                segments.addAll(existing.segments)
+                previousPrompt = existing.previousPrompt
+                startIndex = existing.completedWindows
+                existing.segments.forEach { cumulative.append(it.text) }
+                if (cumulative.isNotEmpty()) {
+                    onPartial(cumulative.toString())
+                }
+                val resumeOffset = windowPlan.getOrNull(startIndex)?.first ?: audio.sampleCount
+                onProgress((resumeOffset.toLong() * 100L / audio.sampleCount).toInt())
+            }
+        }
+        for (idx in startIndex until windowPlan.size) {
+            val (offset, length) = windowPlan[idx]
             if (cancellation.isCancelled) {
+                if (jobId != null) TranscriptionCheckpoint.clear(appContext, jobId)
                 throw CancelledException()
             }
             onProgress((offset.toLong() * 100L / audio.sampleCount).toInt())
@@ -242,6 +278,7 @@ class GgmlTranscriptionEngine(private val appContext: Context) : TranscriptionEn
                 }
             )
             if (cancellation.isCancelled) {
+                if (jobId != null) TranscriptionCheckpoint.clear(appContext, jobId)
                 throw CancelledException()
             }
             val rawTokens = live.tokens()
@@ -254,7 +291,23 @@ class GgmlTranscriptionEngine(private val appContext: Context) : TranscriptionEn
             if (trimmedResult.isNotEmpty()) {
                 previousPrompt = trimmedResult.takeLast(CONTEXT_PROMPT_MAX_CHARS)
             }
+            if (useCheckpoints && jobId != null) {
+                TranscriptionCheckpoint.save(
+                    appContext,
+                    TranscriptionCheckpoint.CheckpointState(
+                        jobId = jobId,
+                        sourceKey = checkpointKey!!,
+                        modelKey = modelKey,
+                        sampleCount = audio.sampleCount,
+                        totalWindows = windowPlan.size,
+                        completedWindows = idx + 1,
+                        previousPrompt = previousPrompt,
+                        segments = segments
+                    )
+                )
+            }
         }
+        if (jobId != null) TranscriptionCheckpoint.clear(appContext, jobId)
         return markParagraphs(segments, emptyList())
     }
 

@@ -92,7 +92,8 @@ class SherpaTranscriptionEngine private constructor(private val appContext: Cont
         cancellation: CancellationToken,
         onProgress: (Int) -> Unit,
         onPartial: (String) -> Unit,
-        onMetrics: (TranscriptionMetrics) -> Unit
+        onMetrics: (TranscriptionMetrics) -> Unit,
+        checkpointKey: String?
     ): List<TranscriptSegment> {
         if (cancellation.isCancelled) {
             throw CancelledException()
@@ -110,7 +111,8 @@ class SherpaTranscriptionEngine private constructor(private val appContext: Cont
             onPartial = onPartial,
             onMetrics = onMetrics,
             audioDurationMs = audioDurationMs,
-            decodeMs = 0L
+            decodeMs = 0L,
+            checkpointKey = checkpointKey
         )
     }
 
@@ -164,7 +166,8 @@ class SherpaTranscriptionEngine private constructor(private val appContext: Cont
         onPartial: (String) -> Unit,
         onMetrics: (TranscriptionMetrics) -> Unit,
         audioDurationMs: Long,
-        decodeMs: Long
+        decodeMs: Long,
+        checkpointKey: String? = null
     ): List<TranscriptSegment> {
         if (cancellation.isCancelled) {
             throw CancelledException()
@@ -207,7 +210,7 @@ class SherpaTranscriptionEngine private constructor(private val appContext: Cont
             return if (vadPath != null && pcm.sampleCount > WINDOW_SAMPLES) {
                 transcribeWithVad(pcm, vadPath, languageHint, cancellation, ::reportProgress, onPartial)
             } else {
-                transcribeWindows(pcm, languageHint, cancellation, ::reportProgress, onPartial)
+                transcribeWindows(pcm, languageHint, cancellation, ::reportProgress, onPartial, checkpointKey)
             }
         } finally {
             onMetrics(
@@ -228,7 +231,8 @@ class SherpaTranscriptionEngine private constructor(private val appContext: Cont
         languageHint: String?,
         cancellation: CancellationToken,
         onProgress: (Int) -> Unit,
-        onPartial: (String) -> Unit
+        onPartial: (String) -> Unit,
+        checkpointKey: String? = null
     ): List<TranscriptSegment> {
         val sampleCount = pcm.sampleCount
         val windowRanges = if (sampleCount <= WINDOW_SAMPLES) {
@@ -245,8 +249,38 @@ class SherpaTranscriptionEngine private constructor(private val appContext: Cont
         }
         val segments = ArrayList<TranscriptSegment>(windowRanges.size)
         val cumulative = StringBuilder()
-        for (i in windowRanges.indices) {
+        val modelKey = ModelManager.activeModelKey(appContext) ?: "sherpa"
+        val useCheckpoints = !checkpointKey.isNullOrBlank() && windowRanges.size >= 2
+        val jobId = if (useCheckpoints) {
+            TranscriptionCheckpoint.jobIdFor(checkpointKey!!, modelKey, sampleCount, windowRanges.size)
+        } else {
+            null
+        }
+        var startIndex = 0
+        if (useCheckpoints && jobId != null) {
+            val existing = TranscriptionCheckpoint.load(
+                appContext,
+                checkpointKey!!,
+                modelKey,
+                sampleCount,
+                windowRanges.size
+            )
+            if (existing != null) {
+                segments.addAll(existing.segments)
+                startIndex = existing.completedWindows
+                existing.segments.forEach {
+                    if (cumulative.isNotEmpty()) cumulative.append(' ')
+                    cumulative.append(it.text.trim())
+                }
+                if (cumulative.isNotEmpty()) {
+                    onPartial(cumulative.toString())
+                }
+                onProgress((startIndex * 100) / windowRanges.size)
+            }
+        }
+        for (i in startIndex until windowRanges.size) {
             if (cancellation.isCancelled) {
+                if (jobId != null) TranscriptionCheckpoint.clear(appContext, jobId)
                 throw CancelledException()
             }
             val (offset, endSample) = windowRanges[i]
@@ -278,11 +312,27 @@ class SherpaTranscriptionEngine private constructor(private val appContext: Cont
                 cumulative.append(text)
                 onPartial(cumulative.toString())
             }
+            if (useCheckpoints && jobId != null) {
+                TranscriptionCheckpoint.save(
+                    appContext,
+                    TranscriptionCheckpoint.CheckpointState(
+                        jobId = jobId,
+                        sourceKey = checkpointKey!!,
+                        modelKey = modelKey,
+                        sampleCount = sampleCount,
+                        totalWindows = windowRanges.size,
+                        completedWindows = i + 1,
+                        segments = segments
+                    )
+                )
+            }
             onProgress(((i + 1) * 100) / windowRanges.size)
         }
         if (cancellation.isCancelled) {
+            if (jobId != null) TranscriptionCheckpoint.clear(appContext, jobId)
             throw CancelledException()
         }
+        if (jobId != null) TranscriptionCheckpoint.clear(appContext, jobId)
         return markParagraphs(segments, emptyList())
     }
 

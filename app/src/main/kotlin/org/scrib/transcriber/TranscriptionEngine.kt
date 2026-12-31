@@ -49,7 +49,8 @@ interface TranscriptionEngine {
         cancellation: CancellationToken,
         onProgress: (Int) -> Unit = {},
         onPartial: (String) -> Unit = {},
-        onMetrics: (TranscriptionMetrics) -> Unit = {}
+        onMetrics: (TranscriptionMetrics) -> Unit = {},
+        checkpointKey: String? = null
     ): List<TranscriptSegment> = emptyList()
 
     // The caller starts the returned stream and feeds it PCM as it is captured.
