@@ -1,4 +1,4 @@
-﻿package org.scrib.transcriber
+package org.scrib.transcriber
 
 import android.content.Context
 import android.content.Intent
@@ -212,6 +212,7 @@ fun TranscriberScreen(
     onRenameVoiceprint: (String, String) -> Unit = { _, _ -> },
     onDeleteVoiceprint: (String) -> Unit = {},
     onEnrollVoiceprint: ((List<TranscriptSegment>, String, String, String?, Uri?, String) -> Unit)? = null,
+    onEnrollVoiceprints: ((List<TranscriptSegment>, List<Pair<String, String>>, String?, Uri?, String) -> Unit)? = null,
     onRediarize: ((List<TranscriptSegment>, String?, Uri?, String, String, (Float) -> Unit, (Result<List<TranscriptSegment>>) -> Unit) -> Unit)? = null,
     onRenameSpeaker: (String, String) -> Unit = { _, _ -> },
     onRenameSpeakerInstance: (Int, String) -> Unit = { _, _ -> },
@@ -508,6 +509,7 @@ fun TranscriberScreen(
                 defaultSensitivityKey = state.diarizationSensitivityKey,
                 onRediarize = onRediarize,
                 onEnrollVoiceprint = onEnrollVoiceprint,
+                onEnrollVoiceprints = onEnrollVoiceprints,
                 onOpenBatchQueue = { showBatchDialog = true }
             )
         }
@@ -522,6 +524,7 @@ fun TranscriberScreen(
             defaultSensitivityKey = state.diarizationSensitivityKey,
             onRediarize = onRediarize,
             onEnrollVoiceprint = onEnrollVoiceprint,
+            onEnrollVoiceprints = onEnrollVoiceprints,
             onClose = onCloseHistoryEntry,
             onSaveFile = { uri, format, segments, showTimestamps, showSpeakers, colorizeSpeakers, text ->
                 onSaveHistoryFile(entry.id, uri, text, format, segments, showTimestamps, showSpeakers, colorizeSpeakers, entry.fileName)
@@ -590,7 +593,7 @@ private fun HomeTab(
                     )
                     if (state.history.isNotEmpty()) {
                         TextButton(onClick = { onOpenTab(TranscriberTab.Record) }) {
-                            Text("View All (${state.history.size}) â†’", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text("View All (${state.history.size}) \u2192", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -903,8 +906,8 @@ private fun SettingsTab(
             item {
                 Column(Modifier.padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     AddButton("+", stringResource(R.string.add_from_hf), onAddCustom)
-                    AddButton("â†¥", stringResource(R.string.import_bin), onImportBin)
-                    AddButton("â†§", stringResource(R.string.import_external), onImportExternal)
+                    AddButton("\u21A5", stringResource(R.string.import_bin), onImportBin)
+                    AddButton("\u21A7", stringResource(R.string.import_external), onImportExternal)
                 }
             }
         }
@@ -1043,7 +1046,7 @@ private fun ServiceCard(title: String, subtitle: String? = null, onClick: () -> 
                 }
             }
             Spacer(Modifier.width(16.dp))
-            Text("â€º", fontSize = 22.sp, color = cs.onSurfaceVariant)
+            Text("\u203A", fontSize = 22.sp, color = cs.onSurfaceVariant)
         }
     }
 }
@@ -1320,7 +1323,7 @@ internal fun ModelRowCard(row: ModelRow, actions: Actions, onRequestDelete: (Str
                         if (active) Pill(stringResource(R.string.active_pill), cs.primary, cs.onPrimary, Modifier.align(Alignment.CenterVertically))
                         if (row.recommended && !active) Pill(stringResource(R.string.recommended).uppercase(), cs.primary, cs.onPrimary, Modifier.align(Alignment.CenterVertically))
                     }
-                    Text("${row.badge} Â· $sizePart", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = onBgVar, modifier = Modifier.padding(top = 4.dp))
+                    Text("${row.badge} \u00B7 $sizePart", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = onBgVar, modifier = Modifier.padding(top = 4.dp))
                     if (row.state == RowState.Failed) {
                         Text(stringResource(R.string.row_download_failed), fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = cs.error, modifier = Modifier.padding(top = 5.dp))
                     }
@@ -1578,7 +1581,7 @@ private fun BenchmarkBatchControl(
 }
 
 // Pre-fills the save dialog with the transcript name and, when the provider supports it, opens
-// the picker at the source recording's location â€” SAF cannot write there without the user's pick.
+// the picker at the source recording's location -- SAF cannot write there without the user's pick.
 private class CreateTranscriptDocument(private val initialUri: Uri?, mimeType: String) : ActivityResultContracts.CreateDocument(mimeType) {
     override fun createIntent(context: Context, input: String): Intent =
         super.createIntent(context, input).apply {
@@ -1590,7 +1593,7 @@ private class CreateTranscriptDocument(private val initialUri: Uri?, mimeType: S
 }
 
 // Document providers rewrite a file name whose extension disagrees with the type they were asked
-// for â€” .srt would come back as .srt.txt. Asking for the type the platform itself maps the
+// for -- .srt would come back as .srt.txt. Asking for the type the platform itself maps the
 // extension to keeps the name, and an unmapped one passes as an opaque file rather than as text.
 private fun transcriptMimeType(format: TranscriptFormat): String =
     MimeTypeMap.getSingleton().getMimeTypeFromExtension(format.extension) ?: "application/octet-stream"
@@ -1599,13 +1602,17 @@ private fun transcriptMimeType(format: TranscriptFormat): String =
 private fun AllSpeakersRenameDialog(
     segments: List<TranscriptSegment>,
     onDismiss: () -> Unit,
-    onConfirmRename: (oldName: String, newName: String) -> Unit
+    onConfirmRename: (oldName: String, newName: String) -> Unit,
+    onEnrollVoiceprints: ((List<Pair<String, String>>) -> Unit)? = null
 ) {
     val uniqueSpeakers = remember(segments) { segments.uniqueSpeakers() }
     val nameMap = remember(uniqueSpeakers) {
         mutableStateMapOf<String, String>().apply {
             uniqueSpeakers.forEach { spk -> put(spk, spk) }
         }
+    }
+    val saveVoiceMap = remember(uniqueSpeakers) {
+        mutableStateMapOf<String, Boolean>()
     }
 
     AlertDialog(
@@ -1614,7 +1621,11 @@ private fun AllSpeakersRenameDialog(
         text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                 Text(
-                    "Edit speaker names to update all occurrences throughout the transcript:",
+                    if (onEnrollVoiceprints != null) {
+                        "Edit speaker names across the transcript. Optionally check recurring speakers (such as hosts or reporters) to save their voice profiles."
+                    } else {
+                        "Edit speaker names to update all occurrences throughout the transcript:"
+                    },
                     fontSize = 12.5.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1625,13 +1636,36 @@ private fun AllSpeakersRenameDialog(
                 } else {
                     uniqueSpeakers.forEach { oldName ->
                         val currentVal = nameMap[oldName] ?: oldName
+                        val saveVoice = saveVoiceMap[oldName] == true
                         OutlinedTextField(
                             value = currentVal,
                             onValueChange = { newVal -> nameMap[oldName] = newVal },
                             label = { Text("Original: $oldName") },
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = if (onEnrollVoiceprints != null) 2.dp else 10.dp)
                         )
+                        if (onEnrollVoiceprints != null) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { saveVoiceMap[oldName] = !saveVoice }
+                                    .padding(bottom = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = saveVoice,
+                                    onCheckedChange = { checked -> saveVoiceMap[oldName] = checked }
+                                )
+                                Text(
+                                    "Save voice profile for future transcripts",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1639,11 +1673,19 @@ private fun AllSpeakersRenameDialog(
         confirmButton = {
             Button(
                 onClick = {
+                    val toEnroll = mutableListOf<Pair<String, String>>()
                     uniqueSpeakers.forEach { oldName ->
                         val updated = nameMap[oldName]?.trim()
+                        val finalName = if (!updated.isNullOrBlank()) updated else oldName
                         if (!updated.isNullOrBlank() && updated != oldName) {
                             onConfirmRename(oldName, updated)
                         }
+                        if (saveVoiceMap[oldName] == true) {
+                            toEnroll.add(oldName to finalName)
+                        }
+                    }
+                    if (toEnroll.isNotEmpty() && onEnrollVoiceprints != null) {
+                        onEnrollVoiceprints(toEnroll)
                     }
                     onDismiss()
                 }
@@ -1754,7 +1796,8 @@ private fun SpeakerActionDialog(
     onInsertLabel: (Int, String) -> Unit,
     onEnrollVoiceprint: ((profileName: String) -> Unit)? = null
 ) {
-    var speakerInput by remember { mutableStateOf(initialSpeaker) }
+    var speakerInput by remember(initialSpeaker, segmentIndex) { mutableStateOf(initialSpeaker) }
+    var saveVoiceProfile by remember(initialSpeaker, segmentIndex) { mutableStateOf(false) }
     val knownSpeakers = remember(segments) { segments.uniqueSpeakers() }
 
     AlertDialog(
@@ -1814,7 +1857,38 @@ private fun SpeakerActionDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(Modifier.height(16.dp))
+
+                if (initialSpeaker.isNotBlank() && onEnrollVoiceprint != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { saveVoiceProfile = !saveVoiceProfile }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = saveVoiceProfile,
+                            onCheckedChange = { saveVoiceProfile = it }
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Save voice profile for future transcripts",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                "Applied with All Instances \u2014 leave unchecked for one-off guests",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
 
                 Text(
                     "Apply Change To:",
@@ -1829,11 +1903,12 @@ private fun SpeakerActionDialog(
                 ) {
                     Button(
                         onClick = {
-                            if (speakerInput.isNotBlank()) {
+                            val trimmed = speakerInput.trim()
+                            if (trimmed.isNotBlank()) {
                                 if (initialSpeaker.isBlank()) {
-                                    onInsertLabel(segmentIndex, speakerInput)
+                                    onInsertLabel(segmentIndex, trimmed)
                                 } else {
-                                    onRenameInstance(segmentIndex, speakerInput)
+                                    onRenameInstance(segmentIndex, trimmed)
                                 }
                             }
                             onDismiss()
@@ -1846,8 +1921,12 @@ private fun SpeakerActionDialog(
                     if (initialSpeaker.isNotBlank()) {
                         Button(
                             onClick = {
-                                if (speakerInput.isNotBlank()) {
-                                    onRenameAll(initialSpeaker, speakerInput)
+                                val trimmed = speakerInput.trim()
+                                if (trimmed.isNotBlank() && trimmed != initialSpeaker) {
+                                    onRenameAll(initialSpeaker, trimmed)
+                                }
+                                if (saveVoiceProfile && onEnrollVoiceprint != null) {
+                                    onEnrollVoiceprint(trimmed.ifBlank { initialSpeaker })
                                 }
                                 onDismiss()
                             },
@@ -1859,19 +1938,6 @@ private fun SpeakerActionDialog(
                 }
 
                 if (initialSpeaker.isNotBlank()) {
-                    if (onEnrollVoiceprint != null) {
-                        Spacer(Modifier.height(10.dp))
-                        OutlinedButton(
-                            onClick = {
-                                val targetName = speakerInput.trim().ifBlank { initialSpeaker }
-                                onEnrollVoiceprint(targetName)
-                                onDismiss()
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Save Voiceprint", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
                     Spacer(Modifier.height(12.dp))
                     OutlinedButton(
                         onClick = {
@@ -2003,11 +2069,11 @@ private fun FindReplaceBar(
                 )
 
                 IconButton(onClick = onPrevMatch, enabled = matchCount > 0) {
-                    Text("â–²", fontSize = 12.sp, color = if (matchCount > 0) cs.primary else cs.outline)
+                    Text("\u25B2", fontSize = 12.sp, color = if (matchCount > 0) cs.primary else cs.outline)
                 }
 
                 IconButton(onClick = onNextMatch, enabled = matchCount > 0) {
-                    Text("â–¼", fontSize = 12.sp, color = if (matchCount > 0) cs.primary else cs.outline)
+                    Text("\u25BC", fontSize = 12.sp, color = if (matchCount > 0) cs.primary else cs.outline)
                 }
 
                 IconButton(onClick = onCloseSearch) {
@@ -2361,6 +2427,7 @@ private fun FullScreenTranscriptScreen(
     onRediarize: ((List<TranscriptSegment>, String?, Uri?, String, String, (Float) -> Unit, (Result<List<TranscriptSegment>>) -> Unit) -> Unit)? = null,
     onApplyRediarizedSegments: ((List<TranscriptSegment>) -> Unit)? = null,
     onEnrollVoiceprint: ((List<TranscriptSegment>, String, String, String?, Uri?, String) -> Unit)? = null,
+    onEnrollVoiceprints: ((List<TranscriptSegment>, List<Pair<String, String>>, String?, Uri?, String) -> Unit)? = null,
     onSaveToHistory: (() -> Unit)? = null,
     onOpenBatchQueue: (() -> Unit)? = null
 ) {
@@ -2646,7 +2713,20 @@ private fun FullScreenTranscriptScreen(
         AllSpeakersRenameDialog(
             segments = segments,
             onDismiss = { showAllSpeakersDialog = false },
-            onConfirmRename = onRenameSpeaker
+            onConfirmRename = onRenameSpeaker,
+            onEnrollVoiceprints = if (audioSource != null && onEnrollVoiceprints != null) {
+                { speakersToEnroll ->
+                    onEnrollVoiceprints(
+                        segments,
+                        speakersToEnroll,
+                        retainedAudioPath,
+                        sourceUri,
+                        title
+                    )
+                }
+            } else {
+                null
+            }
         )
     }
 
@@ -3191,7 +3271,7 @@ private fun FullScreenTranscriptScreen(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(
-                                "Transcription in progressâ€¦ Live text will appear here.",
+                                "Transcription in progress\u2026 Live text will appear here.",
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = cs.onSurfaceVariant
@@ -3201,7 +3281,7 @@ private fun FullScreenTranscriptScreen(
                     isFullDocumentEditing -> {
                         Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp)) {
                             Text(
-                                "Full-Document Editor â€” edit text freely, tap âœ“ when done:",
+                                "Full-Document Editor \u2014 edit text freely, tap \u2713 when done:",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = cs.primary,
@@ -3551,11 +3631,11 @@ private fun TranscriptionMiniBar(
                         val statusText = when {
                             transcription.running -> {
                                 val pct = if (transcription.percent in 0..100) "${transcription.percent}%" else "Transcribing..."
-                                val eta = transcription.etaMs?.let { " â€¢ ETA ${remaining(context, it)}" } ?: ""
+                                val eta = transcription.etaMs?.let { " \u2022 ETA ${remaining(context, it)}" } ?: ""
                                 "$pct$eta"
                             }
                             transcription.error != null -> "Failed: ${transcription.error}"
-                            else -> "Transcription Complete â€¢ Tap to view"
+                            else -> "Transcription Complete \u2022 Tap to view"
                         }
                         Text(
                             statusText,
@@ -3617,6 +3697,7 @@ private fun TranscriptionDialog(
     defaultSensitivityKey: String = "normal",
     onRediarize: ((List<TranscriptSegment>, String?, Uri?, String, String, (Float) -> Unit, (Result<List<TranscriptSegment>>) -> Unit) -> Unit)? = null,
     onEnrollVoiceprint: ((List<TranscriptSegment>, String, String, String?, Uri?, String) -> Unit)? = null,
+    onEnrollVoiceprints: ((List<TranscriptSegment>, List<Pair<String, String>>, String?, Uri?, String) -> Unit)? = null,
     onOpenBatchQueue: (() -> Unit)? = null
 ) {
     val undoStack = remember { mutableStateListOf<List<TranscriptSegment>>() }
@@ -3675,6 +3756,7 @@ private fun TranscriptionDialog(
         defaultSensitivityKey = defaultSensitivityKey,
         onRediarize = onRediarize,
         onEnrollVoiceprint = onEnrollVoiceprint,
+        onEnrollVoiceprints = onEnrollVoiceprints,
         onApplyRediarizedSegments = { newSegments ->
             pushUndoAndApply {
                 TranscriptionRun.setSegments(newSegments)
@@ -3694,6 +3776,7 @@ private fun HistoryEntryDialog(
     defaultSensitivityKey: String = "normal",
     onRediarize: ((List<TranscriptSegment>, String?, Uri?, String, String, (Float) -> Unit, (Result<List<TranscriptSegment>>) -> Unit) -> Unit)? = null,
     onEnrollVoiceprint: ((List<TranscriptSegment>, String, String, String?, Uri?, String) -> Unit)? = null,
+    onEnrollVoiceprints: ((List<TranscriptSegment>, List<Pair<String, String>>, String?, Uri?, String) -> Unit)? = null,
     onClose: () -> Unit,
     onSaveFile: (Uri, TranscriptFormat, List<TranscriptSegment>, Boolean, Boolean, Boolean, String) -> Unit,
     onUpdateEntry: (String, List<TranscriptSegment>) -> Unit,
@@ -3783,6 +3866,7 @@ private fun HistoryEntryDialog(
         defaultSensitivityKey = defaultSensitivityKey,
         onRediarize = onRediarize,
         onEnrollVoiceprint = onEnrollVoiceprint,
+        onEnrollVoiceprints = onEnrollVoiceprints,
         onApplyRediarizedSegments = { newSegments ->
             pushUndoAndApply(newSegments)
         }
@@ -3850,16 +3934,16 @@ private fun memoryText(megabytes: Int): String =
     }
 
 @Composable
-private fun memoryOrDash(megabytes: Int): String = if (megabytes > 0) memoryText(megabytes) else "â€”"
+private fun memoryOrDash(megabytes: Int): String = if (megabytes > 0) memoryText(megabytes) else "\u2014"
 
-private fun elapsedOrDash(ms: Long): String = if (ms > 0L) elapsed(ms) else "â€”"
+private fun elapsedOrDash(ms: Long): String = if (ms > 0L) elapsed(ms) else "\u2014"
 
 private fun rtfText(metrics: TranscriptionMetrics): String =
-    metrics.rtf?.let { String.format(Locale.ROOT, "%.2f", it) } ?: "â€”"
+    metrics.rtf?.let { String.format(Locale.ROOT, "%.2f", it) } ?: "\u2014"
 
 // The engine only starts reporting once decoding is done and the model is loaded, so the bar spins
 // until then rather than sitting at a misleading zero. The line underneath doubles as the promise
-// that walking away is safe â€” the run keeps going in the notification.
+// that walking away is safe -- the run keeps going in the notification.
 @Composable
 private fun RunProgress(t: TranscribeUi) {
     val cs = MaterialTheme.colorScheme
@@ -3931,7 +4015,7 @@ private fun LanguageEntry(onClick: () -> Unit) {
                 Text(stringResource(R.string.lang_entry_sub), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = cs.onSurfaceVariant, lineHeight = 16.sp)
             }
             Spacer(Modifier.width(16.dp))
-            Text("â€º", fontSize = 22.sp, color = cs.onSurfaceVariant)
+            Text("\u203A", fontSize = 22.sp, color = cs.onSurfaceVariant)
         }
     }
 }
@@ -4021,7 +4105,7 @@ private fun ExpectedSpeakersEntry(expectedKey: String, onExpectedChange: (String
                             )
                             Spacer(Modifier.weight(1f))
                             if (selected) {
-                                Text("âœ“", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = cs.primary)
+                                Text("\u2713", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = cs.primary)
                             }
                         }
                     }
@@ -4035,9 +4119,9 @@ private fun ExpectedSpeakersEntry(expectedKey: String, onExpectedChange: (String
 private fun DiarizationSensitivityEntry(sensitivityKey: String, onSensitivityChange: (String) -> Unit) {
     val cs = MaterialTheme.colorScheme
     val options = listOf(
-        "low" to "Low (Loose â€” Merges similar voices)",
+        "low" to "Low (Loose \u2014 Merges similar voices)",
         "normal" to "Normal (Balanced default)",
-        "high" to "High (Strict â€” Keeps voices separate)",
+        "high" to "High (Strict \u2014 Keeps voices separate)",
         "very_high" to "Very High (Aggressive separation)",
         "ultra" to "Ultra (Extreme strictness)"
     )
@@ -4067,7 +4151,7 @@ private fun DiarizationSensitivityEntry(sensitivityKey: String, onSensitivityCha
                             )
                             Spacer(Modifier.weight(1f))
                             if (selected) {
-                                Text("âœ“", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = cs.primary)
+                                Text("\u2713", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = cs.primary)
                             }
                         }
                     }
@@ -4116,7 +4200,7 @@ private fun DictionaryEntry(enabled: Boolean, onClick: () -> Unit) {
                 )
             }
             Spacer(Modifier.width(16.dp))
-            Text("â€º", fontSize = 22.sp, color = cs.onSurfaceVariant)
+            Text("\u203A", fontSize = 22.sp, color = cs.onSurfaceVariant)
         }
     }
 }
@@ -4130,7 +4214,7 @@ private fun BenchmarkEntry(runs: List<BenchmarkRun>, onClick: () -> Unit) {
     } else {
         stringResource(
             R.string.benchmark_latest,
-            latest.modelName ?: "â€”",
+            latest.modelName ?: "\u2014",
             rtfText(latest.metrics),
             memoryText(latest.metrics.peakPssMb)
         )
@@ -4146,7 +4230,7 @@ private fun BenchmarkEntry(runs: List<BenchmarkRun>, onClick: () -> Unit) {
                 Text(subtitle, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = cs.onSurfaceVariant, lineHeight = 16.sp)
             }
             Spacer(Modifier.width(16.dp))
-            Text("â€º", fontSize = 22.sp, color = cs.onSurfaceVariant)
+            Text("\u203A", fontSize = 22.sp, color = cs.onSurfaceVariant)
         }
     }
 }
@@ -4201,7 +4285,7 @@ internal fun BenchmarkRunCard(run: BenchmarkRun, modifier: Modifier = Modifier) 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        run.modelName ?: "â€”",
+                        run.modelName ?: "\u2014",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         color = cs.onSurface,

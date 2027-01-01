@@ -113,7 +113,7 @@ internal fun VoiceprintsManageDialog(
         text = {
             if (profiles.isEmpty()) {
                 Text(
-                    "No saved voiceprints yet. Open a transcript with retained audio, tap a speaker label, and choose \"Save Voiceprint\".",
+                    "No saved voiceprints yet. When labeling speakers in a transcript with retained audio, check \"Save voice profile for future transcripts\" for recurring voices you want recognized automatically.",
                     fontSize = 13.sp,
                     color = cs.onSurfaceVariant,
                     lineHeight = 18.sp

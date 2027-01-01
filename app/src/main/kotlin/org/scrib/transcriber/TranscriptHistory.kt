@@ -43,12 +43,20 @@ object TranscriptHistory {
 
     private val indexLock = Any()
 
-    fun save(context: Context, transcript: TranscribeUi): Entry {
-        val entryId = transcript.historyId?.takeIf { it.isNotBlank() }
-            ?: (System.currentTimeMillis().toString(36) + "-" + (0..9999).random())
-        val entry = Entry(
+    fun newEntryId(): String =
+        System.currentTimeMillis().toString(36) + "-" + (0..9999).random()
+
+    fun createEntry(
+        transcript: TranscribeUi,
+        existingId: String? = null,
+        savedAtMs: Long = System.currentTimeMillis()
+    ): Entry {
+        val entryId = existingId?.takeIf { it.isNotBlank() }
+            ?: transcript.historyId?.takeIf { it.isNotBlank() }
+            ?: newEntryId()
+        return Entry(
             id = entryId,
-            savedAtMs = System.currentTimeMillis(),
+            savedAtMs = savedAtMs,
             fileName = transcript.fileName,
             modelName = transcript.modelName,
             text = transcript.text,
@@ -56,10 +64,30 @@ object TranscriptHistory {
             colorizeSpeakerLabels = transcript.colorizeSpeakerLabels,
             retainedAudioPath = transcript.retainedAudioPath
         )
-        val written = write(context, entry)
-        if (written != null) {
-            upsertIndexEntry(context, entry.toSummary(written))
-        }
+    }
+
+    fun summaryOf(entry: Entry, fileLastModified: Long = 0L, fileSize: Long = 0L): Summary = Summary(
+        id = entry.id,
+        savedAtMs = entry.savedAtMs,
+        fileName = entry.fileName,
+        modelName = entry.modelName,
+        preview = previewFromText(entry.text),
+        speakerCount = entry.segments.uniqueSpeakers().size,
+        colorizeSpeakerLabels = entry.colorizeSpeakerLabels,
+        fileLastModified = fileLastModified,
+        fileSize = fileSize
+    )
+
+    fun saveEntry(context: Context, entry: Entry): Summary? {
+        val written = write(context, entry) ?: return null
+        val summary = entry.toSummary(written)
+        upsertIndexEntry(context, summary)
+        return summary
+    }
+
+    fun save(context: Context, transcript: TranscribeUi): Entry {
+        val entry = createEntry(transcript)
+        saveEntry(context, entry)
         return entry
     }
 
@@ -157,6 +185,52 @@ object TranscriptHistory {
             Log.w(LOG_TAG, "Couldn't update history entry colorize $id", e)
         }
     }
+
+    internal fun upsertSummaryInList(current: List<Summary>, summary: Summary): List<Summary> =
+        (current.filterNot { it.id == summary.id } + summary)
+            .sortedByDescending { it.savedAtMs }
+
+    internal fun removeSummariesFromList(current: List<Summary>, ids: Set<String>): List<Summary> =
+        current.filterNot { it.id in ids }
+
+    internal fun renameSummaryInList(current: List<Summary>, id: String, newName: String): List<Summary> =
+        current.map { summary ->
+            if (summary.id != id) {
+                summary
+            } else {
+                summary.copy(fileName = newName.trim().ifBlank { summary.fileName })
+            }
+        }
+
+    internal fun updateSummarySegmentsInList(
+        current: List<Summary>,
+        id: String,
+        updatedSegments: List<TranscriptSegment>
+    ): List<Summary> =
+        current.map { summary ->
+            if (summary.id != id) {
+                summary
+            } else {
+                val newText = updatedSegments.format(TranscriptFormat.TXT)
+                summary.copy(
+                    preview = previewFromText(newText),
+                    speakerCount = updatedSegments.uniqueSpeakers().size
+                )
+            }
+        }
+
+    internal fun updateSummaryColorizeInList(
+        current: List<Summary>,
+        id: String,
+        colorize: Boolean
+    ): List<Summary> =
+        current.map { summary ->
+            if (summary.id != id) {
+                summary
+            } else {
+                summary.copy(colorizeSpeakerLabels = colorize)
+            }
+        }
 
     internal fun listHistoryFiles(directory: File): List<File> =
         directory.listFiles { file -> file.isFile && file.name.endsWith(".json") }

@@ -131,6 +131,15 @@ class MainActivity : ComponentActivity() {
                                 sourceMediaName = mediaName
                             )
                         },
+                        onEnrollVoiceprints = { segments, speakersToEnroll, retainedPath, sourceUri, mediaName ->
+                            vm.enrollSpeakersVoiceprints(
+                                segments = segments,
+                                speakersToEnroll = speakersToEnroll,
+                                retainedAudioPath = retainedPath,
+                                sourceUri = sourceUri,
+                                sourceMediaName = mediaName
+                            )
+                        },
                         onRediarize = vm::rediarizeSegments,
                         onToggleColorizeSpeakers = vm::toggleTranscriptColorizeSpeakers,
                         onImportSherpa = vm::importSherpa,

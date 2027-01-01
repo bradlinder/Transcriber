@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
@@ -135,6 +137,24 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
     ))
     val state: StateFlow<TranscriberUiState> = _state
 
+    private data class EntryContentKey(
+        val id: String,
+        val fileName: String,
+        val modelName: String?,
+        val text: String,
+        val segments: List<TranscriptSegment>,
+        val colorizeSpeakerLabels: Boolean?,
+        val retainedAudioPath: String?
+    )
+
+    private val historyLock = Any()
+    private val historyIoMutex = Mutex()
+    @Volatile private var historyCache: List<TranscriptHistory.Summary> = emptyList()
+    @Volatile private var historyLoaded = false
+    private val pendingHistoryUpserts = LinkedHashMap<String, TranscriptHistory.Summary>()
+    private val pendingHistoryDeletes = HashSet<String>()
+    private var lastPersistedSignature: EntryContentKey? = null
+
     @Volatile private var benchmarkRunsCache: List<BenchmarkRun> = emptyList()
     @Volatile private var retainedAudioBytesCache: Long = 0L
     @Volatile private var voiceprintsCache: List<VoiceprintStore.VoiceProfile> = emptyList()
@@ -142,11 +162,22 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
     private fun refreshStorageCachesAsync() {
         viewModelScope.launch(Dispatchers.IO) {
             val benchmarks = BenchmarkStore.load(ctx)
-            val summaries = TranscriptHistory.loadSummaries(ctx)
+            val summaries = historyIoMutex.withLock {
+                TranscriptHistory.loadSummaries(ctx)
+            }
             val retainedBytes = RetainedAudioStore.totalBytes(ctx)
             val voiceprints = VoiceprintStore.load(ctx)
             benchmarkRunsCache = benchmarks
-            historyCache = summaries
+            synchronized(historyLock) {
+                historyLoaded = true
+                val byId = LinkedHashMap<String, TranscriptHistory.Summary>()
+                for (summary in summaries) byId[summary.id] = summary
+                for (summary in pendingHistoryUpserts.values) byId[summary.id] = summary
+                for (removedId in pendingHistoryDeletes) byId.remove(removedId)
+                pendingHistoryUpserts.clear()
+                pendingHistoryDeletes.clear()
+                historyCache = byId.values.sortedByDescending { it.savedAtMs }
+            }
             retainedAudioBytesCache = retainedBytes
             voiceprintsCache = voiceprints
             withContext(Dispatchers.Main) {
@@ -226,7 +257,7 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
             benchmarkRuns = benchmarkRunsCache,
             benchmarkBatch = benchmarkBatch,
             benchmarkModelCount = if (BuildConfig.LOCAL_MODELS) installed.size + sherpaRows.size else 0,
-            history = historyCache.orEmpty(),
+            history = historyCache,
             pinnedIds = pinnedIds,
             remoteHost = EndpointPlugins.plugin
                 ?.takeIf { it.isActive(ctx) }
@@ -276,10 +307,40 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
         sourceMediaName: String,
         onComplete: (Result<VoiceprintStore.VoiceProfile>) -> Unit = {}
     ) {
+        enrollSpeakersVoiceprints(
+            segments = segments,
+            speakersToEnroll = listOf(speakerName to profileName),
+            retainedAudioPath = retainedAudioPath,
+            sourceUri = sourceUri,
+            sourceMediaName = sourceMediaName
+        ) { result ->
+            onComplete(result.mapCatching { list ->
+                list.firstOrNull() ?: throw IllegalStateException("Could not save voiceprint.")
+            })
+        }
+    }
+
+    fun enrollSpeakersVoiceprints(
+        segments: List<TranscriptSegment>,
+        speakersToEnroll: List<Pair<String, String>>,
+        retainedAudioPath: String?,
+        sourceUri: Uri?,
+        sourceMediaName: String,
+        onComplete: (Result<List<VoiceprintStore.VoiceProfile>>) -> Unit = {}
+    ) {
+        val requests = speakersToEnroll
+            .mapNotNull { (sourceSpeaker, targetName) ->
+                val cleanSource = sourceSpeaker.trim()
+                val cleanTarget = targetName.trim()
+                if (cleanSource.isNotEmpty() && cleanTarget.isNotEmpty()) cleanSource to cleanTarget else null
+            }
+            .distinctBy { it.first.lowercase(Locale.ROOT) }
+        if (requests.isEmpty()) return
+
         viewModelScope.launch(Dispatchers.IO) {
             val result = runCatching {
                 val source = RetainedAudioStore.resolveReadableAudio(ctx, retainedAudioPath, sourceUri)
-                    ?: throw IllegalStateException("Source audio is unavailable to enroll this speaker.")
+                    ?: throw IllegalStateException("Source audio is unavailable to enroll selected speakers.")
                 val pfd = RetainedAudioStore.openFileDescriptor(ctx, source)
                     ?: throw IllegalStateException("Could not open source audio file.")
                 val decoded = try {
@@ -287,26 +348,43 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
                 } finally {
                     try { pfd.close() } catch (_: Throwable) {}
                 }
-                val (centroid, sampleCount) = decoded.use { audio ->
-                    DiarizationEngine.extractSpeakerCentroid(ctx, audio, 16000, segments, speakerName)
-                } ?: throw IllegalStateException("Could not extract voiceprint for $speakerName.")
-
                 val hadProfiles = VoiceprintStore.load(ctx).isNotEmpty()
-                val saved = VoiceprintStore.enrollOrUpdate(
-                    context = ctx,
-                    name = profileName,
-                    vector = centroid,
-                    sampleCount = sampleCount,
-                    sourceMedia = sourceMediaName
-                ) ?: throw IllegalStateException("Could not save voiceprint.")
+                val savedProfiles = ArrayList<VoiceprintStore.VoiceProfile>(requests.size)
+                decoded.use { audio ->
+                    for ((speakerName, profileName) in requests) {
+                        val extracted = DiarizationEngine.extractSpeakerCentroid(
+                            ctx, audio, 16000, segments, speakerName
+                        ) ?: continue
+                        val (centroid, sampleCount) = extracted
+                        val saved = VoiceprintStore.enrollOrUpdate(
+                            context = ctx,
+                            name = profileName,
+                            vector = centroid,
+                            sampleCount = sampleCount,
+                            sourceMedia = sourceMediaName
+                        )
+                        if (saved != null) {
+                            savedProfiles.add(saved)
+                        }
+                    }
+                }
+                if (savedProfiles.isEmpty()) {
+                    val label = if (requests.size == 1) requests[0].first else "selected speakers"
+                    throw IllegalStateException("Could not extract voiceprint for $label.")
+                }
                 if (!hadProfiles) {
                     ModelManager.setAutoMatchVoiceprints(ctx, true)
                 }
-                saved
+                savedProfiles.toList()
             }
             withContext(Dispatchers.Main) {
-                result.onSuccess { profile ->
-                    Toast.makeText(ctx, "Saved voiceprint for ${profile.name}", Toast.LENGTH_SHORT).show()
+                result.onSuccess { profiles ->
+                    val message = if (profiles.size == 1) {
+                        "Saved voiceprint for ${profiles[0].name}"
+                    } else {
+                        "Saved ${profiles.size} voiceprints (${profiles.joinToString(", ") { it.name }})"
+                    }
+                    Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show()
                 }.onFailure { err ->
                     Toast.makeText(ctx, err.message ?: "Failed to save voiceprint", Toast.LENGTH_SHORT).show()
                 }
@@ -617,7 +695,15 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
                                 resultText = runResult.text,
                                 segments = runResult.segments
                             )
-                            TranscriptHistory.save(ctx, runResult)
+                            val entry = TranscriptHistory.createEntry(runResult)
+                            val savedSummary = historyIoMutex.withLock {
+                                TranscriptHistory.saveEntry(ctx, entry)
+                            }
+                            upsertHistorySummaryInMemory(savedSummary ?: TranscriptHistory.summaryOf(entry))
+                            withContext(Dispatchers.Main) {
+                                refreshActiveHistorySearch()
+                                push()
+                            }
                         } else {
                             BatchQueueManager.updateItemStatus(item.id, BatchItemStatus.FAILED, error = "Transcription failed")
                         }
@@ -845,17 +931,39 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             TranscriptionRun.state.collect { current ->
-                if (current != null && !current.running && current.error == null && current.text.isNotBlank() && current.percent == 100) {
+                if (current == null || current.running) {
+                    lastAutoSavedRunKey = null
+                    return@collect
+                }
+                if (current.error == null && current.text.isNotBlank() && current.percent == 100) {
                     val key = "${current.fileName}_${current.segments.size}_${current.text.length}"
                     if (key != lastAutoSavedRunKey) {
                         lastAutoSavedRunKey = key
-                        withContext(Dispatchers.IO) {
-                            val savedEntry = TranscriptHistory.save(ctx, current)
-                            TranscriptionRun.setHistoryId(savedEntry.id)
-                            historyCache = null
+                        val entryId = current.historyId?.takeIf { it.isNotBlank() }
+                            ?: TranscriptHistory.newEntryId()
+                        if (current.historyId != entryId) {
+                            TranscriptionRun.setHistoryId(entryId)
                         }
+                        val existingSavedAt = synchronized(historyLock) {
+                            historyCache.firstOrNull { it.id == entryId }?.savedAtMs
+                        }
+                        val entry = TranscriptHistory.createEntry(
+                            transcript = current,
+                            existingId = entryId,
+                            savedAtMs = existingSavedAt ?: System.currentTimeMillis()
+                        )
+                        upsertHistorySummaryInMemory(TranscriptHistory.summaryOf(entry))
                         refreshActiveHistorySearch()
                         push()
+                        viewModelScope.launch(Dispatchers.IO) {
+                            val persisted = persistEntrySerialized(entry)
+                            if (persisted != null) {
+                                upsertHistorySummaryInMemory(persisted)
+                                withContext(Dispatchers.Main) { push() }
+                            } else {
+                                reloadHistorySummariesFromDisk()
+                            }
+                        }
                     }
                 }
             }
@@ -948,38 +1056,59 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun updateHistoryEntry(id: String, updatedSegments: List<TranscriptSegment>) {
-        viewModelScope.launch(Dispatchers.IO) {
-            TranscriptHistory.updateEntry(ctx, id, updatedSegments)
-            val refreshed = if (_openedHistoryEntry.value?.id == id) {
-                TranscriptHistory.loadEntry(ctx, id)
-            } else {
-                null
+        synchronized(historyLock) {
+            historyCache = TranscriptHistory.updateSummarySegmentsInList(historyCache, id, updatedSegments)
+            if (!historyLoaded) {
+                historyCache.firstOrNull { it.id == id }?.let { pendingHistoryUpserts[id] = it }
             }
-            historyCache = null
+        }
+        val opened = _openedHistoryEntry.value
+        if (opened != null && opened.id == id) {
+            _openedHistoryEntry.value = opened.copy(
+                text = updatedSegments.format(TranscriptFormat.TXT),
+                segments = updatedSegments
+            )
+        }
+        refreshActiveHistorySearch()
+        push()
+        viewModelScope.launch(Dispatchers.IO) {
+            val refreshed = historyIoMutex.withLock {
+                TranscriptHistory.updateEntry(ctx, id, updatedSegments)
+                if (lastPersistedSignature?.id == id) {
+                    lastPersistedSignature = null
+                }
+                if (_openedHistoryEntry.value?.id == id) {
+                    TranscriptHistory.loadEntry(ctx, id)
+                } else {
+                    null
+                }
+            }
             withContext(Dispatchers.Main) {
                 if (_openedHistoryEntry.value?.id == id && refreshed != null) {
                     _openedHistoryEntry.value = refreshed
                 }
-                refreshActiveHistorySearch()
-                push()
             }
         }
     }
 
     fun updateHistoryEntryColorize(id: String, colorize: Boolean) {
-        viewModelScope.launch(Dispatchers.IO) {
-            TranscriptHistory.updateColorize(ctx, id, colorize)
-            val refreshed = if (_openedHistoryEntry.value?.id == id) {
-                TranscriptHistory.loadEntry(ctx, id)
-            } else {
-                null
+        synchronized(historyLock) {
+            historyCache = TranscriptHistory.updateSummaryColorizeInList(historyCache, id, colorize)
+            if (!historyLoaded) {
+                historyCache.firstOrNull { it.id == id }?.let { pendingHistoryUpserts[id] = it }
             }
-            historyCache = null
-            withContext(Dispatchers.Main) {
-                if (_openedHistoryEntry.value?.id == id && refreshed != null) {
-                    _openedHistoryEntry.value = refreshed
+        }
+        val opened = _openedHistoryEntry.value
+        if (opened != null && opened.id == id) {
+            _openedHistoryEntry.value = opened.copy(colorizeSpeakerLabels = colorize)
+        }
+        push()
+        viewModelScope.launch(Dispatchers.IO) {
+            historyIoMutex.withLock {
+                TranscriptHistory.updateColorize(ctx, id, colorize)
+                if (lastPersistedSignature?.id == id) {
+                    lastPersistedSignature = null
                 }
-                push()
             }
         }
     }
@@ -1018,10 +1147,77 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
         TranscriptionRun.dismiss(ctx)
     }
 
-    private var historyCache: List<TranscriptHistory.Summary>? = null
+    private suspend fun history(): List<TranscriptHistory.Summary> {
+        if (historyLoaded) return historyCache
+        val loaded = historyIoMutex.withLock {
+            TranscriptHistory.loadSummaries(ctx)
+        }
+        return synchronized(historyLock) {
+            if (!historyLoaded) {
+                historyLoaded = true
+                val byId = LinkedHashMap<String, TranscriptHistory.Summary>()
+                for (summary in loaded) byId[summary.id] = summary
+                for (summary in pendingHistoryUpserts.values) byId[summary.id] = summary
+                for (removedId in pendingHistoryDeletes) byId.remove(removedId)
+                pendingHistoryUpserts.clear()
+                pendingHistoryDeletes.clear()
+                historyCache = byId.values.sortedByDescending { it.savedAtMs }
+            }
+            historyCache
+        }
+    }
 
-    private fun history(): List<TranscriptHistory.Summary> =
-        historyCache ?: TranscriptHistory.loadSummaries(ctx).also { historyCache = it }
+    private fun contentKeyOf(entry: TranscriptHistory.Entry): EntryContentKey =
+        EntryContentKey(
+            id = entry.id,
+            fileName = entry.fileName,
+            modelName = entry.modelName,
+            text = entry.text,
+            segments = entry.segments,
+            colorizeSpeakerLabels = entry.colorizeSpeakerLabels,
+            retainedAudioPath = entry.retainedAudioPath
+        )
+
+    private fun upsertHistorySummaryInMemory(summary: TranscriptHistory.Summary) {
+        synchronized(historyLock) {
+            historyCache = TranscriptHistory.upsertSummaryInList(historyCache, summary)
+            if (!historyLoaded) {
+                pendingHistoryDeletes.remove(summary.id)
+                pendingHistoryUpserts[summary.id] = summary
+            }
+        }
+    }
+
+    private suspend fun persistEntrySerialized(entry: TranscriptHistory.Entry): TranscriptHistory.Summary? =
+        historyIoMutex.withLock {
+            val key = contentKeyOf(entry)
+            if (lastPersistedSignature == key) {
+                return@withLock synchronized(historyLock) {
+                    historyCache.firstOrNull { it.id == entry.id }
+                } ?: TranscriptHistory.summaryOf(entry)
+            }
+            val savedSummary = TranscriptHistory.saveEntry(ctx, entry)
+            if (savedSummary != null) {
+                lastPersistedSignature = key
+            }
+            savedSummary
+        }
+
+    private suspend fun reloadHistorySummariesFromDisk() {
+        val loaded = historyIoMutex.withLock {
+            TranscriptHistory.loadSummaries(ctx)
+        }
+        synchronized(historyLock) {
+            historyLoaded = true
+            pendingHistoryUpserts.clear()
+            pendingHistoryDeletes.clear()
+            historyCache = loaded
+        }
+        withContext(Dispatchers.Main) {
+            refreshActiveHistorySearch()
+            push()
+        }
+    }
 
     private val _openedHistoryEntry = MutableStateFlow<TranscriptHistory.Entry?>(null)
     val openedHistoryEntry: StateFlow<TranscriptHistory.Entry?> = _openedHistoryEntry
@@ -1177,63 +1373,91 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
     fun saveTranscriptToHistory() {
         val transcript = transcription.value ?: return
         if (transcript.running || transcript.error != null || transcript.text.isBlank()) return
+        val entryId = transcript.historyId?.takeIf { it.isNotBlank() }
+            ?: TranscriptHistory.newEntryId()
+        val existingSavedAt = synchronized(historyLock) {
+            historyCache.firstOrNull { it.id == entryId }?.savedAtMs
+        }
+        val entry = TranscriptHistory.createEntry(
+            transcript = transcript,
+            existingId = entryId,
+            savedAtMs = existingSavedAt ?: System.currentTimeMillis()
+        )
+        upsertHistorySummaryInMemory(TranscriptHistory.summaryOf(entry))
+        refreshActiveHistorySearch()
+        push()
         dismissTranscription()
         viewModelScope.launch(Dispatchers.IO) {
-            val savedEntry = TranscriptHistory.save(ctx, transcript)
-            TranscriptionRun.setHistoryId(savedEntry.id)
-            historyCache = null
-            withContext(Dispatchers.Main) {
-                refreshActiveHistorySearch()
-                toast(R.string.history_saved)
-                push()
+            val persisted = persistEntrySerialized(entry)
+            if (persisted != null) {
+                upsertHistorySummaryInMemory(persisted)
+                withContext(Dispatchers.Main) {
+                    toast(R.string.history_saved)
+                    push()
+                }
+            } else {
+                reloadHistorySummariesFromDisk()
+                withContext(Dispatchers.Main) {
+                    toast(R.string.transcript_save_failed)
+                }
             }
         }
     }
 
     fun deleteHistoryEntry(id: String) {
-        if (_openedHistoryEntry.value?.id == id) {
-            _openedHistoryEntry.value = null
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            TranscriptHistory.delete(ctx, id)
-            historyCache = TranscriptHistory.loadSummaries(ctx)
-            retainedAudioBytesCache = RetainedAudioStore.totalBytes(ctx)
-            withContext(Dispatchers.Main) {
-                refreshActiveHistorySearch()
-                push()
-            }
-        }
+        deleteHistoryEntries(setOf(id))
     }
 
     fun deleteHistoryEntries(ids: Set<String>) {
+        if (ids.isEmpty()) return
         if (_openedHistoryEntry.value?.id in ids) {
             _openedHistoryEntry.value = null
         }
+        synchronized(historyLock) {
+            historyCache = TranscriptHistory.removeSummariesFromList(historyCache, ids)
+            if (!historyLoaded) {
+                ids.forEach { id ->
+                    pendingHistoryUpserts.remove(id)
+                    pendingHistoryDeletes.add(id)
+                }
+            }
+        }
+        refreshActiveHistorySearch()
+        push()
         viewModelScope.launch(Dispatchers.IO) {
-            ids.forEach { TranscriptHistory.delete(ctx, it) }
-            historyCache = null
+            historyIoMutex.withLock {
+                ids.forEach { TranscriptHistory.delete(ctx, it) }
+                if (lastPersistedSignature?.id in ids) {
+                    lastPersistedSignature = null
+                }
+            }
+            retainedAudioBytesCache = RetainedAudioStore.totalBytes(ctx)
             withContext(Dispatchers.Main) {
-                refreshActiveHistorySearch()
                 push()
             }
         }
     }
 
     fun renameHistoryEntry(id: String, newName: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            TranscriptHistory.renameEntry(ctx, id, newName)
-            val refreshed = if (_openedHistoryEntry.value?.id == id) {
-                TranscriptHistory.loadEntry(ctx, id)
-            } else {
-                null
+        val cleanName = newName.trim()
+        synchronized(historyLock) {
+            historyCache = TranscriptHistory.renameSummaryInList(historyCache, id, newName)
+            if (!historyLoaded) {
+                historyCache.firstOrNull { it.id == id }?.let { pendingHistoryUpserts[id] = it }
             }
-            historyCache = null
-            withContext(Dispatchers.Main) {
-                if (_openedHistoryEntry.value?.id == id && refreshed != null) {
-                    _openedHistoryEntry.value = refreshed
+        }
+        val opened = _openedHistoryEntry.value
+        if (opened != null && opened.id == id && cleanName.isNotEmpty()) {
+            _openedHistoryEntry.value = opened.copy(fileName = cleanName)
+        }
+        refreshActiveHistorySearch()
+        push()
+        viewModelScope.launch(Dispatchers.IO) {
+            historyIoMutex.withLock {
+                TranscriptHistory.renameEntry(ctx, id, newName)
+                if (lastPersistedSignature?.id == id) {
+                    lastPersistedSignature = null
                 }
-                refreshActiveHistorySearch()
-                push()
             }
         }
     }

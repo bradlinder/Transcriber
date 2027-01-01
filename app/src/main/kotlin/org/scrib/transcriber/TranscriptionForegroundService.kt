@@ -149,7 +149,7 @@ class TranscriptionForegroundService : Service() {
             else -> state?.percent ?: -1
         }
         val contentText = if (useBatch && activeBatchItem != null) {
-            "Batch ${batchQueueState.currentIndex + 1}/${batchQueueState.items.size} · ${percent.coerceIn(0, 100)}%"
+            "Batch ${batchQueueState.currentIndex + 1}/${batchQueueState.items.size} \u00B7 ${percent.coerceIn(0, 100)}%"
         } else {
             progressLine(state)
         }

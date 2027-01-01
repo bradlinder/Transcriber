@@ -124,7 +124,7 @@ class SherpaPluginImpl : SherpaPlugin {
                 ModelRow(
                     id = info.id,
                     name = info.displayName,
-                    badge = info.languages?.joinToString(" · ")
+                    badge = info.languages?.joinToString(" \u00B7 ")
                         ?: app.getString(R.string.badge_custom),
                     multilingual = (info.languages?.size ?: 0) != 1,
                     sizeMb = (info.totalBytes / 1_000_000).toInt(),
@@ -554,7 +554,7 @@ private fun AddSherpaModelDialog(
                         Column(Modifier.weight(1f)) {
                             Text(label, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                             Text(
-                                fileName ?: "—",
+                                fileName ?: "\u2014",
                                 fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1
                             )

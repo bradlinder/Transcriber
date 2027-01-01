@@ -631,7 +631,7 @@ class SherpaTranscriptionEngine private constructor(private val appContext: Cont
                 }
                 loadedId = info.id
                 loadedLanguage = language
-                Log.i(TAG, "Sherpa provider=$provider — OK")
+                Log.i(TAG, "Sherpa provider=$provider \u2014 OK")
                 return false
             } catch (e: Exception) {
                 Log.w(TAG, "Sherpa provider '$provider' failed: ${e.message}")

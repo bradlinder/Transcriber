@@ -31,7 +31,7 @@ fun AboutScreen(onBack: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             TextButton(onClick = onBack) {
-                Text("‹  " + stringResource(R.string.about_back), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = cs.primary)
+                Text("\u2039  " + stringResource(R.string.about_back), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = cs.primary)
             }
         }
         Column(

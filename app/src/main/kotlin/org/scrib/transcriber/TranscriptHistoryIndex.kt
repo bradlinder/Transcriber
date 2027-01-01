@@ -62,8 +62,8 @@ internal object TranscriptHistoryIndex {
             start = (end - maxChars).coerceAtLeast(0)
         }
 
-        val prefix = if (start > 0) "…" else ""
-        val suffix = if (end < normalized.length) "…" else ""
+        val prefix = if (start > 0) "\u2026" else ""
+        val suffix = if (end < normalized.length) "\u2026" else ""
         return prefix + normalized.substring(start, end).trim() + suffix
     }
 

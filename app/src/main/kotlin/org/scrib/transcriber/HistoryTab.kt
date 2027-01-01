@@ -211,7 +211,7 @@ internal fun RecordTab(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = onSearchQueryChange,
-                    placeholder = { Text("Search transcripts…") },
+                    placeholder = { Text("Search transcripts\u2026") },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     leadingIcon = {
@@ -377,7 +377,7 @@ private fun HistoryRowCard(
                     if (!isSelectionMode) {
                         Box {
                             IconButton(onClick = { menuExpanded = true }) {
-                                Text("⋮", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = cs.onSurfaceVariant)
+                                Text("\u22EE", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = cs.onSurfaceVariant)
                             }
                             DropdownMenu(
                                 expanded = menuExpanded,

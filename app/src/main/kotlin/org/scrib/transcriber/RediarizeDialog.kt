@@ -103,7 +103,7 @@ internal fun RediarizeDialog(
                 if (running) {
                     Spacer(Modifier.height(14.dp))
                     Text(
-                        "Clustering speakers… ${(progress * 100).toInt().coerceIn(0, 100)}%",
+                        "Clustering speakers\u2026 ${(progress * 100).toInt().coerceIn(0, 100)}%",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = cs.primary

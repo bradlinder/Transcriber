@@ -76,7 +76,7 @@ data class EndpointSettings(
         }
 
     fun maskAccount(): String =
-        if (accountId.length > 8) "${accountId.take(4)}…${accountId.takeLast(4)}" else accountId
+        if (accountId.length > 8) "${accountId.take(4)}\u2026${accountId.takeLast(4)}" else accountId
 
     val transport: EndpointTransport
         get() = when (provider) {

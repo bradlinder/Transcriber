@@ -863,7 +863,16 @@ Builds:
       - yes
     ndk: '27.2.12479018'
 
+  - versionName: '0.95'
+    versionCode: 95
+    commit: v0.95
+    subdir: app
+    submodules: true
+    gradle:
+      - yes
+    ndk: '27.2.12479018'
+
 AutoUpdateMode: Version v%v
 UpdateCheckMode: Tags
-CurrentVersion: '0.94'
-CurrentVersionCode: 94
+CurrentVersion: '0.95'
+CurrentVersionCode: 95

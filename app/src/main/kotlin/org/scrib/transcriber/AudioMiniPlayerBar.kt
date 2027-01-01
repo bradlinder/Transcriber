@@ -76,7 +76,7 @@ internal fun AudioMiniPlayerBar(
                     )
                 ) {
                     Text(
-                        if (state.isPlaying) "⏸" else "▶",
+                        if (state.isPlaying) "\u23F8" else "\u25B6",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold
                     )

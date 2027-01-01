@@ -187,7 +187,83 @@ class TranscriptHistoryTest {
         val snippet = TranscriptHistoryIndex.extractSnippet(longText, "needle target", maxChars = 60)
         assertTrue(snippet != null)
         assertTrue(snippet!!.contains("needle target"))
-        assertTrue(snippet.startsWith("…"))
-        assertTrue(snippet.endsWith("…"))
+        assertTrue(snippet.startsWith("\u2026"))
+        assertTrue(snippet.endsWith("\u2026"))
+    }
+
+    @Test
+    fun createEntryReusesExistingOrTranscriptHistoryIdAndBuildsSummary() {
+        val segments = listOf(
+            TranscriptSegment(0L, 1500L, "Welcome back everyone.", speaker = "Host"),
+            TranscriptSegment(1600L, 3200L, "Thanks for having me.", speaker = "Guest"),
+            TranscriptSegment(3300L, 4800L, "Let's dive right in.", speaker = "Host")
+        )
+        val ui = TranscribeUi(
+            fileName = "Morning Brief.mp3",
+            text = "Host: Welcome back everyone.\n\nGuest: Thanks for having me.",
+            running = false,
+            error = null,
+            modelName = "ggml-base-q5_1.bin",
+            segments = segments,
+            colorizeSpeakerLabels = true,
+            historyId = "existing-42"
+        )
+
+        val fromUiId = TranscriptHistory.createEntry(ui, savedAtMs = 1000L)
+        assertEquals("existing-42", fromUiId.id)
+        assertEquals(1000L, fromUiId.savedAtMs)
+        assertEquals("Morning Brief.mp3", fromUiId.fileName)
+        assertEquals(true, fromUiId.colorizeSpeakerLabels)
+
+        val overrideId = TranscriptHistory.createEntry(ui, existingId = "explicit-99", savedAtMs = 2000L)
+        assertEquals("explicit-99", overrideId.id)
+
+        val summary = TranscriptHistory.summaryOf(fromUiId, fileLastModified = 555L, fileSize = 1234L)
+        assertEquals("existing-42", summary.id)
+        assertEquals(2, summary.speakerCount)
+        assertEquals(555L, summary.fileLastModified)
+        assertEquals(1234L, summary.fileSize)
+        assertTrue(summary.preview.contains("Welcome back everyone."))
+    }
+
+    @Test
+    fun inMemorySummaryHelpersUpsertRenameUpdateAndRemoveDeterministically() {
+        val older = TranscriptHistory.Summary("id-1", 100L, "Old Clip", "base", "First preview", 1, false)
+        val newer = TranscriptHistory.Summary("id-2", 200L, "New Clip", "base", "Second preview", 2, true)
+
+        // Upsert orders newest-first and deduplicates by ID
+        val initial = TranscriptHistory.upsertSummaryInList(listOf(older), newer)
+        assertEquals(listOf("id-2", "id-1"), initial.map { it.id })
+
+        val updatedOlder = older.copy(fileName = "Old Clip Edited", preview = "Updated preview")
+        val deduped = TranscriptHistory.upsertSummaryInList(initial, updatedOlder)
+        assertEquals(2, deduped.size)
+        assertEquals("Old Clip Edited", deduped.first { it.id == "id-1" }.fileName)
+
+        // Rename trims whitespace and ignores blank names
+        val renamed = TranscriptHistory.renameSummaryInList(deduped, "id-2", "  Morning Show  ")
+        assertEquals("Morning Show", renamed.first { it.id == "id-2" }.fileName)
+        val blankIgnored = TranscriptHistory.renameSummaryInList(renamed, "id-2", "   ")
+        assertEquals("Morning Show", blankIgnored.first { it.id == "id-2" }.fileName)
+
+        // Updating segments refreshes preview and speaker count in memory
+        val editedSegments = listOf(
+            TranscriptSegment(0L, 1000L, "Opening remarks.", speaker = "Anchor"),
+            TranscriptSegment(1100L, 2000L, "Field report.", speaker = "Reporter"),
+            TranscriptSegment(2100L, 3000L, "Studio response.", speaker = "Panelist")
+        )
+        val updatedSegmentsList = TranscriptHistory.updateSummarySegmentsInList(blankIgnored, "id-1", editedSegments)
+        val id1Summary = updatedSegmentsList.first { it.id == "id-1" }
+        assertEquals(3, id1Summary.speakerCount)
+        assertTrue(id1Summary.preview.contains("Opening remarks."))
+
+        // Colorize update affects only target summary
+        val colorized = TranscriptHistory.updateSummaryColorizeInList(updatedSegmentsList, "id-1", true)
+        assertEquals(true, colorized.first { it.id == "id-1" }.colorizeSpeakerLabels)
+        assertEquals(true, colorized.first { it.id == "id-2" }.colorizeSpeakerLabels)
+
+        // Remove drops matching IDs
+        val afterDelete = TranscriptHistory.removeSummariesFromList(colorized, setOf("id-2"))
+        assertEquals(listOf("id-1"), afterDelete.map { it.id })
     }
 }

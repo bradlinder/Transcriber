@@ -49,7 +49,7 @@ class CloudflareTransport : EndpointTransport {
         }
         if (customBase == null && !ACCOUNT_ID.matches(account)) {
             throw EndpointException(
-                "A Cloudflare account id is 32 hex characters, like ${settings.maskAccount()} — " +
+                "A Cloudflare account id is 32 hex characters, like ${settings.maskAccount()} \u2014 " +
                     "or give the address of your own Worker."
             )
         }
