@@ -21,7 +21,8 @@ object TranscriptHistory {
         val text: String,
         val segments: List<TranscriptSegment>,
         val colorizeSpeakerLabels: Boolean? = null,
-        val retainedAudioPath: String? = null
+        val retainedAudioPath: String? = null,
+        val sourceUri: String? = null
     )
 
     data class Summary(
@@ -62,7 +63,8 @@ object TranscriptHistory {
             text = transcript.text,
             segments = transcript.segments,
             colorizeSpeakerLabels = transcript.colorizeSpeakerLabels,
-            retainedAudioPath = transcript.retainedAudioPath
+            retainedAudioPath = transcript.retainedAudioPath,
+            sourceUri = transcript.sourceUri?.toString()?.takeIf { it.isNotBlank() }
         )
     }
 
@@ -186,6 +188,22 @@ object TranscriptHistory {
         }
     }
 
+    fun updateSourceUri(context: Context, id: String, sourceUri: String?) {
+        try {
+            val existing = file(context, id)
+            if (!existing.exists()) return
+            val entry = read(existing) ?: return
+            val cleanUri = sourceUri?.trim()?.takeIf { it.isNotBlank() }
+            val updatedEntry = entry.copy(sourceUri = cleanUri)
+            val written = write(context, updatedEntry)
+            if (written != null) {
+                upsertIndexEntry(context, updatedEntry.toSummary(written))
+            }
+        } catch (e: Throwable) {
+            Log.w(LOG_TAG, "Couldn't update history entry sourceUri $id", e)
+        }
+    }
+
     internal fun upsertSummaryInList(current: List<Summary>, summary: Summary): List<Summary> =
         (current.filterNot { it.id == summary.id } + summary)
             .sortedByDescending { it.savedAtMs }
@@ -277,6 +295,9 @@ object TranscriptHistory {
         }
         if (!entry.retainedAudioPath.isNullOrBlank()) {
             json.put(RETAINED_AUDIO_PATH, entry.retainedAudioPath)
+        }
+        if (!entry.sourceUri.isNullOrBlank()) {
+            json.put(SOURCE_URI, entry.sourceUri)
         }
         val target = fileInDir(directory, entry.id)
         writeFileAtomically(target, json.toString())
@@ -376,7 +397,8 @@ object TranscriptHistory {
             text = text,
             segments = segments,
             colorizeSpeakerLabels = if (json.has(COLORIZE_SPEAKERS)) json.getBoolean(COLORIZE_SPEAKERS) else null,
-            retainedAudioPath = json.optString(RETAINED_AUDIO_PATH).takeIf { it.isNotBlank() }
+            retainedAudioPath = json.optString(RETAINED_AUDIO_PATH).takeIf { it.isNotBlank() },
+            sourceUri = json.optString(SOURCE_URI).takeIf { it.isNotBlank() }
         )
     }
 
@@ -521,6 +543,7 @@ object TranscriptHistory {
     private const val SPEAKER = "speaker"
     private const val COLORIZE_SPEAKERS = "colorizeSpeakerLabels"
     private const val RETAINED_AUDIO_PATH = "retainedAudioPath"
+    private const val SOURCE_URI = "sourceUri"
     private const val WORDS = "words"
     private const val WORD_TEXT = "w"
     private const val WORD_START = "s"

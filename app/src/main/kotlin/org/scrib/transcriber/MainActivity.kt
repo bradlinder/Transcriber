@@ -176,6 +176,7 @@ class MainActivity : ComponentActivity() {
                         },
                         onUpdateHistoryEntry = vm::updateHistoryEntry,
                         onUpdateHistoryColorize = vm::updateHistoryEntryColorize,
+                        onLinkHistoryAudio = vm::linkHistoryAudio,
                         openedHistoryEntry = openedHistoryEntry,
                         onOpenHistoryEntry = vm::openHistoryEntry,
                         onCloseHistoryEntry = vm::closeHistoryEntry,
@@ -236,6 +237,9 @@ class MainActivity : ComponentActivity() {
         } ?: return
         if (!ModelManager.hasActiveModel(this)) {
             return
+        }
+        runCatching {
+            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         sharedVm.transcribeFile(uri, queryDisplayName(this, uri))
     }

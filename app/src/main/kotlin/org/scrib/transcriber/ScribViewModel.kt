@@ -2,6 +2,7 @@ package org.scrib.transcriber
 
 import android.Manifest
 import android.app.Application
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.SystemClock
@@ -144,7 +145,8 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
         val text: String,
         val segments: List<TranscriptSegment>,
         val colorizeSpeakerLabels: Boolean?,
-        val retainedAudioPath: String?
+        val retainedAudioPath: String?,
+        val sourceUri: String?
     )
 
     private val historyLock = Any()
@@ -762,7 +764,8 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
                     segments = emptyList(),
                     format = TranscriptFormat.fromString(ModelManager.defaultExportFormat(ctx)),
                     percent = 100,
-                    warning = decodedAudio.decodeWarning
+                    warning = decodedAudio.decodeWarning,
+                    sourceUri = uri
                 )
             }
 
@@ -795,7 +798,8 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
                 segments = segments,
                 format = format,
                 percent = 100,
-                retainedAudioPath = retainedPath
+                retainedAudioPath = retainedPath,
+                sourceUri = uri
             )
         } finally {
             try { decodedAudio.close() } catch (_: Throwable) {}
@@ -1113,6 +1117,25 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun linkHistoryAudio(id: String, uri: Uri) {
+        runCatching {
+            ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val uriString = uri.toString()
+        val opened = _openedHistoryEntry.value
+        if (opened != null && opened.id == id) {
+            _openedHistoryEntry.value = opened.copy(sourceUri = uriString)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            historyIoMutex.withLock {
+                TranscriptHistory.updateSourceUri(ctx, id, uriString)
+                if (lastPersistedSignature?.id == id) {
+                    lastPersistedSignature = null
+                }
+            }
+        }
+    }
+
     fun saveTextToUri(uri: Uri, text: String) {
         viewModelScope.launch(Dispatchers.IO) {
             val ok = try {
@@ -1175,7 +1198,8 @@ class TranscriberViewModel(app: Application) : AndroidViewModel(app) {
             text = entry.text,
             segments = entry.segments,
             colorizeSpeakerLabels = entry.colorizeSpeakerLabels,
-            retainedAudioPath = entry.retainedAudioPath
+            retainedAudioPath = entry.retainedAudioPath,
+            sourceUri = entry.sourceUri
         )
 
     private fun upsertHistorySummaryInMemory(summary: TranscriptHistory.Summary) {

@@ -241,7 +241,8 @@ data class TranscriptSentenceUnit(
     val startMs: Long,
     val endMs: Long,
     val text: String,
-    val speaker: String
+    val speaker: String,
+    val words: List<AcousticAligner.TimedWord> = emptyList()
 )
 
 data class TranscriptTurnBlock(
@@ -267,7 +268,7 @@ fun List<TranscriptSegment>.toTurnBlocks(wordThreshold: Int = 70): List<Transcri
     fun flushBlock() {
         if (currentBlockSentences.isEmpty()) return
         val units = currentBlockSentences.map {
-            TranscriptSentenceUnit(it.startMs, it.endMs, it.text, it.speaker)
+            TranscriptSentenceUnit(it.startMs, it.endMs, it.text, it.speaker, it.words)
         }
         rawBlocks.add(
             TranscriptTurnBlock(

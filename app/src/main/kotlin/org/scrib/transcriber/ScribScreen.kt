@@ -31,6 +31,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -98,6 +99,7 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -125,6 +127,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -227,6 +230,7 @@ fun TranscriberScreen(
     onToggleColorizeSpeakers: (Boolean) -> Unit = {},
     onUpdateHistoryEntry: (String, List<TranscriptSegment>) -> Unit = { _, _ -> },
     onUpdateHistoryColorize: (String, Boolean) -> Unit = { _, _ -> },
+    onLinkHistoryAudio: (String, Uri) -> Unit = { _, _ -> },
     openedHistoryEntry: TranscriptHistory.Entry? = null,
     onOpenHistoryEntry: (String) -> Unit = {},
     onCloseHistoryEntry: () -> Unit = {},
@@ -277,7 +281,12 @@ fun TranscriberScreen(
         if (uri != null) onImportExternal(uri, queryDisplayName(context, uri))
     }
     val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) onTranscribeFile(uri, queryDisplayName(context, uri))
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            onTranscribeFile(uri, queryDisplayName(context, uri))
+        }
     }
     val benchmarkPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -530,7 +539,8 @@ fun TranscriberScreen(
                 onSaveHistoryFile(entry.id, uri, text, format, segments, showTimestamps, showSpeakers, colorizeSpeakers, entry.fileName)
             },
             onUpdateEntry = onUpdateHistoryEntry,
-            onUpdateColorize = onUpdateHistoryColorize
+            onUpdateColorize = onUpdateHistoryColorize,
+            onLinkAudio = onLinkHistoryAudio
         )
     }
     deleteTarget?.let { target ->
@@ -2429,7 +2439,8 @@ private fun FullScreenTranscriptScreen(
     onEnrollVoiceprint: ((List<TranscriptSegment>, String, String, String?, Uri?, String) -> Unit)? = null,
     onEnrollVoiceprints: ((List<TranscriptSegment>, List<Pair<String, String>>, String?, Uri?, String) -> Unit)? = null,
     onSaveToHistory: (() -> Unit)? = null,
-    onOpenBatchQueue: (() -> Unit)? = null
+    onOpenBatchQueue: (() -> Unit)? = null,
+    onLinkAudio: ((Uri) -> Unit)? = null
 ) {
     val cs = MaterialTheme.colorScheme
     val clipboard = LocalClipboardManager.current
@@ -2446,7 +2457,19 @@ private fun FullScreenTranscriptScreen(
     var audioSource by remember(retainedAudioPath, sourceUri, running) {
         mutableStateOf<RetainedAudioStore.AudioSource?>(null)
     }
+    var audioResolved by remember(retainedAudioPath, sourceUri, running) {
+        mutableStateOf(false)
+    }
+    val linkAudioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            onLinkAudio?.invoke(uri)
+        }
+    }
     LaunchedEffect(retainedAudioPath, sourceUri, running) {
+        audioResolved = false
         audioSource = if (running) {
             null
         } else {
@@ -2454,6 +2477,7 @@ private fun FullScreenTranscriptScreen(
                 RetainedAudioStore.resolveReadableAudio(context, retainedAudioPath, sourceUri)
             }
         }
+        audioResolved = true
     }
     val playbackController = remember(context) { AudioPlaybackController(context) }
     val playbackState by playbackController.state.collectAsState()
@@ -3353,10 +3377,28 @@ private fun FullScreenTranscriptScreen(
                                             }
                                         }
 
+                                        val canSeekAudio = audioSource != null && playbackState.isReady && !running
+                                        var textLayoutResult by remember(block.text) { mutableStateOf<TextLayoutResult?>(null) }
+
                                         Surface(
                                             color = if (isPlaybackActiveBlock) cs.primaryContainer.copy(alpha = 0.25f) else Color.Transparent,
                                             shape = RoundedCornerShape(10.dp),
-                                            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(bottom = 10.dp)
+                                                .then(
+                                                    if (canSeekAudio) {
+                                                        Modifier.pointerInput(block.startMs, canSeekAudio) {
+                                                            detectTapGestures(
+                                                                onTap = {
+                                                                    playbackController.seekTo(block.startMs, autoPlay = true)
+                                                                }
+                                                            )
+                                                        }
+                                                    } else {
+                                                        Modifier
+                                                    }
+                                                )
                                         ) {
                                         Column(
                                             Modifier
@@ -3376,7 +3418,7 @@ private fun FullScreenTranscriptScreen(
                                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                                 ) {
                                                     if (showTimestamps) {
-                                                        if (audioSource != null && playbackState.isReady) {
+                                                        if (canSeekAudio) {
                                                             Surface(
                                                                 color = if (isPlaybackActiveBlock) cs.primary else cs.primary.copy(alpha = 0.12f),
                                                                 shape = RoundedCornerShape(8.dp),
@@ -3398,6 +3440,22 @@ private fun FullScreenTranscriptScreen(
                                                                 fontSize = 12.5.sp,
                                                                 fontWeight = FontWeight.Bold,
                                                                 color = cs.primary
+                                                            )
+                                                        }
+                                                    } else if (canSeekAudio) {
+                                                        Surface(
+                                                            color = if (isPlaybackActiveBlock) cs.primary else cs.primary.copy(alpha = 0.12f),
+                                                            shape = RoundedCornerShape(8.dp),
+                                                            modifier = Modifier.clickableRow(RoundedCornerShape(8.dp)) {
+                                                                playbackController.seekTo(block.startMs, autoPlay = true)
+                                                            }
+                                                        ) {
+                                                            Text(
+                                                                "\u25B6",
+                                                                fontSize = 11.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = if (isPlaybackActiveBlock) cs.onPrimary else cs.primary,
+                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                                             )
                                                         }
                                                     }
@@ -3454,7 +3512,25 @@ private fun FullScreenTranscriptScreen(
                                                 text = annotatedText,
                                                 fontSize = 14.sp,
                                                 lineHeight = 21.sp,
-                                                color = cs.onSurface
+                                                color = cs.onSurface,
+                                                onTextLayout = { textLayoutResult = it },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .then(
+                                                        if (canSeekAudio) {
+                                                            Modifier.pointerInput(block, canSeekAudio) {
+                                                                detectTapGestures(
+                                                                    onTap = { tapPos ->
+                                                                        val charOffset = textLayoutResult?.getOffsetForPosition(tapPos) ?: 0
+                                                                        val targetMs = TranscriptSeekHelper.seekTimestampForOffset(block, charOffset)
+                                                                        playbackController.seekTo(targetMs, autoPlay = true)
+                                                                    }
+                                                                )
+                                                            }
+                                                        } else {
+                                                            Modifier
+                                                        }
+                                                    )
                                             )
                                         }
                                         }
@@ -3499,6 +3575,14 @@ private fun FullScreenTranscriptScreen(
                                 onTogglePlayPause = playbackController::togglePlayPause,
                                 onSeekTo = { ms -> playbackController.seekTo(ms, autoPlay = false) },
                                 onSkipBy = playbackController::skipBy
+                            )
+                        } else if (!running && audioResolved && audioSource == null && onLinkAudio != null) {
+                            MissingAudioLinkBar(
+                                onLinkAudio = {
+                                    linkAudioPicker.launch(
+                                        arrayOf("audio/*", "video/*", "application/ogg", "application/opus", "application/octet-stream")
+                                    )
+                                }
                             )
                         }
                         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
@@ -3780,7 +3864,8 @@ private fun HistoryEntryDialog(
     onClose: () -> Unit,
     onSaveFile: (Uri, TranscriptFormat, List<TranscriptSegment>, Boolean, Boolean, Boolean, String) -> Unit,
     onUpdateEntry: (String, List<TranscriptSegment>) -> Unit,
-    onUpdateColorize: (String, Boolean) -> Unit = { _, _ -> }
+    onUpdateColorize: (String, Boolean) -> Unit = { _, _ -> },
+    onLinkAudio: (String, Uri) -> Unit = { _, _ -> }
 ) {
     var currentSegments by remember(entry.id) {
         mutableStateOf(
@@ -3862,6 +3947,7 @@ private fun HistoryEntryDialog(
             onUpdateColorize(entry.id, it)
         },
         retainedAudioPath = entry.retainedAudioPath,
+        sourceUri = entry.sourceUri?.let { runCatching { Uri.parse(it) }.getOrNull() },
         defaultExpectedSpeakersKey = defaultExpectedSpeakersKey,
         defaultSensitivityKey = defaultSensitivityKey,
         onRediarize = onRediarize,
@@ -3869,7 +3955,8 @@ private fun HistoryEntryDialog(
         onEnrollVoiceprints = onEnrollVoiceprints,
         onApplyRediarizedSegments = { newSegments ->
             pushUndoAndApply(newSegments)
-        }
+        },
+        onLinkAudio = { uri -> onLinkAudio(entry.id, uri) }
     )
 }
 

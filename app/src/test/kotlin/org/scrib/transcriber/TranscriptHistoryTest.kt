@@ -266,4 +266,24 @@ class TranscriptHistoryTest {
         val afterDelete = TranscriptHistory.removeSummariesFromList(colorized, setOf("id-2"))
         assertEquals(listOf("id-1"), afterDelete.map { it.id })
     }
+
+    @Test
+    fun historyEntryPreservesOptionalSourceUriAndNullDefault() {
+        val ui = TranscribeUi(
+            fileName = "Interview.m4a",
+            text = "Hello world.",
+            running = false,
+            error = null,
+            segments = listOf(TranscriptSegment(0L, 1200L, "Hello world.", speaker = "Host")),
+            historyId = "entry-audio-1"
+        )
+        val created = TranscriptHistory.createEntry(ui, savedAtMs = 5000L)
+        assertNull(created.sourceUri)
+
+        val linked = created.copy(sourceUri = "content://com.android.externalstorage.documents/document/primary%3ARecordings%2FInterview.m4a")
+        assertEquals(
+            "content://com.android.externalstorage.documents/document/primary%3ARecordings%2FInterview.m4a",
+            linked.sourceUri
+        )
+    }
 }

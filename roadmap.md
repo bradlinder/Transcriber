@@ -5,7 +5,7 @@ Transcriber is an offline-first, privacy-focused Android application designed fo
 
 ---
 
-## 2. Current Release (`v0.95`)
+## 2. Current Release (`v0.96`)
 - **Native C++ & ONNX Engines:** On-device ASR via `transcribe.cpp` / `whisper.cpp` / `ggml` (plus optional `sherpa-onnx` in `max` builds) and speaker diarization via WeSpeaker CAM++ ONNX.
 - **Readable Transcript Formatting:** Sentence-boundary paragraph breaking (configurable 20–200 word threshold), `[MM:SS]` / `[HH:MM:SS]` time markers, optional accessible speaker colorization, and OpenXML `.docx` export alongside `.txt`, `.srt`, `.vtt`, and `.lrc`.
 - **Completed Release History:** All completed milestones (Priorities 1–73) have been archived in [`CHANGELOG.md`](CHANGELOG.md).
@@ -58,6 +58,10 @@ Run one of the commands below in your local repo root on your PC to copy the Bas
 ### Phase 3: Voiceprints & Glossary Continuity
 - **Priority 81 — Voiceprint JSON Import/Export & Profile Metadata (`Antigravity Recommended`):** Add SAF `.json` export/import in *Manage Voiceprints* (`VoiceprintsSettingCard.kt` / `VoiceprintStore.kt`) for device-to-device backups of enrolled hosts/reporters, and surface the stored `sourceMedia` and editable `notes` fields in the management dialog.
 - **Priority 82 — RTVS3-Compatible Terminology Glossary With CSV/JSON Import & Export (`Antigravity Recommended`):** Upgrade `Dictionary.kt` from legacy Russian-commented defaults to an English-friendly `source -> preferred` glossary matching RTVS3 `terminology.py`, with CSV/JSON import & export and optional auto-addition of custom speaker names.
+
+### Phase 4: Branding, Store Metadata & Asset Polish
+- **Priority 83 — User-Facing Copy, Translations & Store/Repo Metadata (`AI Studio OK (verify in CI/device)`):** Replace remaining `"Scrib"` mentions with `"Transcriber"` across the 10 non-English `app/src/main/res/values-*/strings.xml` and 9 `app/src/endpoint/res/values-*/strings.xml` files (preserving the GPLv3 fork attribution in `about_fork_note`), refresh outdated English `values/strings.xml` copy (`privacy_short`, `about_engine_b` for opt-in AIDL, and `about_diarization_b` covering audio playback, re-diarization, and saved voiceprints), and update `fastlane/metadata/android/*/`, `metadata/org.scrib.transcriber.yml`, and `README.md` titles, descriptions, and links.
+- **Priority 84 — Secondary Launcher Icons & Repository Brand Assets (`Antigravity Recommended`):** Align remaining variant icons and repo artwork (`ic_launcher_remote_foreground.xml` / `ic_launcher_remote_background.xml`, `mipmap-*/ic_launcher_max*`, and `/images/icon*.png|.svg`) with Transcriber's current launcher icon (`ic_launcher_foreground.xml` / `ic_launcher_background.xml`) and refresh store graphics if publishing.
 
 ---
 

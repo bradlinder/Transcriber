@@ -1,6 +1,7 @@
 package org.scrib.transcriber
 
 import android.content.Context
+import android.net.Uri
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
@@ -55,6 +56,10 @@ object TranscriptStore {
                 )
             if (!transcript.retainedAudioPath.isNullOrBlank()) {
                 json.put(RETAINED_AUDIO_PATH, transcript.retainedAudioPath)
+            }
+            val sourceUriStr = transcript.sourceUri?.toString()
+            if (!sourceUriStr.isNullOrBlank()) {
+                json.put(SOURCE_URI, sourceUriStr)
             }
             TranscriptHistory.writeFileAtomically(file(context), json.toString())
         } catch (e: Throwable) {
@@ -144,7 +149,10 @@ object TranscriptStore {
             format = format,
             percent = 100,
             colorizeSpeakerLabels = ModelManager.colorizeSpeakerLabels(context),
-            retainedAudioPath = json.optString(RETAINED_AUDIO_PATH).takeIf { it.isNotBlank() }
+            retainedAudioPath = json.optString(RETAINED_AUDIO_PATH).takeIf { it.isNotBlank() },
+            sourceUri = json.optString(SOURCE_URI).takeIf { it.isNotBlank() }?.let {
+                runCatching { Uri.parse(it) }.getOrNull()
+            }
         )
     }
 
@@ -171,6 +179,7 @@ object TranscriptStore {
     private const val END = "end"
     private const val PARAGRAPH = "paragraph"
     private const val RETAINED_AUDIO_PATH = "retainedAudioPath"
+    private const val SOURCE_URI = "sourceUri"
     private const val WORDS = "words"
     private const val WORD_TEXT = "w"
     private const val WORD_START = "s"

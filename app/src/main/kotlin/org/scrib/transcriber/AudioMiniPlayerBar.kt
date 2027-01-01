@@ -118,3 +118,38 @@ internal fun AudioMiniPlayerBar(
         }
     }
 }
+
+@Composable
+internal fun MissingAudioLinkBar(
+    onLinkAudio: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        color = cs.surfaceContainerHighest,
+        tonalElevation = 2.dp,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                "Original audio not linked",
+                fontSize = 12.sp,
+                color = cs.onSurfaceVariant
+            )
+            TextButton(onClick = onLinkAudio) {
+                Text(
+                    "Link Audio",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+
