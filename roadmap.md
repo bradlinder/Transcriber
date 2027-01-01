@@ -45,13 +45,19 @@ Run one of the commands below in your local repo root on your PC to copy the Bas
 ## 4. Upcoming Improvements Backlog (Ranked by Benefit vs. Risk)
 
 ### Phase 1: Quick Wins (High Immediate Value, Minimal Risk)
-- *(No active Phase 1 items — Priorities 62–63 shipped in `v0.87`.)*
+- **Priority 74 — Redo Support Alongside Undo (`AI Studio OK (verify in CI/device)`):** Add a Redo stack and toolbar button next to Undo in `FullScreenTranscriptScreen` (for both live and history transcripts), clearing the redo stack whenever a new edit is applied.
+- **Priority 75 — Playback Speed Toggle (`0.75x` / `1x` / `1.25x` / `1.5x` / `2x`) (`Antigravity Recommended`):** Expose native `MediaPlayer.playbackParams` speed control in `AudioPlaybackController.kt` and add a compact speed pill in `AudioMiniPlayerBar.kt` for faster review of long interviews.
+- **Priority 76 — Saved Voiceprints as Quick-Pick Speaker Chips (`AI Studio OK (verify in CI/device)`):** Surface enrolled voiceprint profile names alongside speakers already present in the current transcript inside `SpeakerActionDialog` and `AllSpeakersRenameDialog` so recurring hosts/reporters can be assigned in one tap.
+- **Priority 77 — Three-Scope Speaker Rename ("This & Following") & Merge With Previous Speaker (`AI Studio OK (verify in CI/device)`):** Inspired by RTVS3 `speaker_editing_mixin.py`, add a *"This & Following"* (`subsequent`) scope in `SpeakerActionDialog` for mid-recording speaker drift, and update label removal to cleanly absorb a false speaker break into the preceding speaker's block instead of leaving an unlabeled gap.
 
-### Phase 2: Core Accuracy, Speed & Hardening
-- *(No active Phase 2 items — Priorities 67–69 shipped in `v0.89`–`v0.90`.)*
+### Phase 2: Audio Review & Surgical Speaker Editing
+- **Priority 78 — Play-Snippet Audio Preview Inside "Rename Speakers" (`Antigravity Recommended`):** Add a compact `▶` preview button next to each speaker row in `AllSpeakersRenameDialog` that plays that speaker's longest clean turn directly from retained/source audio so users can identify and name every speaker in one pass.
+- **Priority 79 — Auto-Scroll ("Follow Audio") Toggle (`Antigravity Recommended`):** Add an opt-in Follow Audio toggle to `AudioMiniPlayerBar` / `FullScreenTranscriptScreen` that keeps the active highlighted turn block scrolled into view during playback and pauses auto-scrolling automatically when the user scrolls manually.
+- **Priority 80 — Split Merged Speaker Turn at Word Boundary (`AI Studio OK (verify in CI/device)`):** Leverage persisted neural `TimedWord` timestamps to add a *"Split Speaker Here"* word-picker action in Paragraph Options, cleanly splitting a merged turn into two speaker blocks with accurate word-level start/end timestamps.
 
-### Phase 3: Major Workflow Features
-- *(No active Phase 3 items — Priorities 70–73 shipped in `v0.91`–`v0.93`.)*
+### Phase 3: Voiceprints & Glossary Continuity
+- **Priority 81 — Voiceprint JSON Import/Export & Profile Metadata (`Antigravity Recommended`):** Add SAF `.json` export/import in *Manage Voiceprints* (`VoiceprintsSettingCard.kt` / `VoiceprintStore.kt`) for device-to-device backups of enrolled hosts/reporters, and surface the stored `sourceMedia` and editable `notes` fields in the management dialog.
+- **Priority 82 — RTVS3-Compatible Terminology Glossary With CSV/JSON Import & Export (`Antigravity Recommended`):** Upgrade `Dictionary.kt` from legacy Russian-commented defaults to an English-friendly `source -> preferred` glossary matching RTVS3 `terminology.py`, with CSV/JSON import & export and optional auto-addition of custom speaker names.
 
 ---
 
