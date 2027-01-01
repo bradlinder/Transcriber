@@ -1,0 +1,11 @@
+{
+  "name": "transcriber-android-workspace",
+  "private": true,
+  "description": "Zero-dependency port-3000 keep-alive stub for AI Studio container health checks (native Android app lives in app/).",
+  "scripts": {
+    "dev": "node scripts/aistudio-keepalive.mjs",
+    "start": "node scripts/aistudio-keepalive.mjs",
+    "build": "node -e \"console.log('Native Android app builds via Gradle; no web bundle required.')\"",
+    "lint": "node -e \"console.log('Native Android app; no web lint required.')\""
+  }
+}

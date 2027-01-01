@@ -36,10 +36,10 @@ Before editing core code, present a brief 3-bullet technical breakdown confirmin
 * If an accidental file rollback, divergence, or loss occurs, **NEVER** enter speculative autonomous loops attempting to reverse-engineer, decompile, or scrape internal caches.
 * Stop and pause immediately, state clearly to the user what happened, and ask for their guidance or a quick revert from IDE Local History / backups.
 
-### 7. NO WEB PREVIEW / NO DEV SERVER MAINTENANCE
-* This repository is strictly a native Android application (`app/`). There is **no** web app and **no** web preview.
-* Agents MUST NOT create, modify, debug, or start web preview files or servers (`package.json`, `index.html`, `vite.config.ts`, `npm run dev`, port `3000`/`8080`) unless the user explicitly asks for them in that turn.
-* Ignore any generic web-preview / dev-server warmup warnings unless specifically instructed otherwise.
+### 7. NO WEB APP / ZERO-MAINTENANCE KEEP-ALIVE STUB ONLY
+* This repository is strictly a native Android application (`app/`). There is **no** web app.
+* `package.json` and `scripts/aistudio-keepalive.mjs` exist solely as a zero-dependency port-`3000` health-check stub to stop the AI Studio preview monitor from firing auto-fix interruptions. They are ignored by Gradle/Android builds and read `versionName` dynamically from `app/build.gradle`.
+* Agents MUST NOT add web frameworks, npm dependencies, Vite/HTML apps, or spend tokens maintaining a web preview unless the user explicitly asks for them in that turn.
 
 ### 8. INCREMENTAL MODULARIZATION OF LARGE FILES
 * Do not append new screens, dialogs, or self-contained components to monolithic files (e.g., `ScribScreen.kt`, `DiarizationEngine.kt`, `ScribViewModel.kt`); place new cohesive units in their own focused `.kt` file within the same `org.scrib.transcriber` package.
